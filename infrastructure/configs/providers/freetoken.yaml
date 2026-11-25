@@ -1,0 +1,22 @@
+# Configuration template for the FreeToken provider.
+#
+# FreeToken is installed and run on the host that executes the backend. Its
+# `ft serve` command exposes an OpenAI-compatible API on port 1919 by default.
+# Set manage: false to attach to a separately started server instead.
+
+type: freetoken
+options:
+  model: /path/to/model-or-hf-id
+  manage: true
+  host: 127.0.0.1
+  port: 1919
+  gpu: "0"
+  max_running_requests: 4
+  # command: ft
+  # api_key: "${FREETOKEN_API_KEY}"
+  # max_output_tokens: 32768
+  # max_seq_len_override: 32768
+  # vision_models: [my-vision-model]  # needed if /v1/models has no modalities
+  extra_args: []
+supports_concurrency: false
+keep_alive: false

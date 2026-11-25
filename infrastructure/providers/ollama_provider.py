@@ -113,12 +113,23 @@ class OllamaProvider(Provider):
             resp = httpx.get(f"{self._base()}/api/tags", timeout=10.0)
             resp.raise_for_status()
             models = resp.json().get("models", [])
-            return [
-                ModelInfo(id=m["name"], name=m["name"], size_bytes=m.get("size"))
-                for m in models
-            ]
+            return [ModelInfo(id=m["name"], name=m["name"], size_bytes=m.get("size")) for m in models]
         except httpx.HTTPError as exc:
             raise ProviderError(f"Could not list Ollama models: {exc}") from exc
+
+    def vision_compatibility(self, model: str) -> tuple[bool, str]:
+        configured = self._configured_vision_compatibility(model)
+        if configured is not None:
+            return configured
+        try:
+            response = httpx.post(f"{self._base()}/api/show", json={"model": model}, timeout=10.0)
+            response.raise_for_status()
+            capabilities = response.json().get("capabilities", [])
+            if "vision" in capabilities:
+                return True, "model advertises vision through Ollama /api/show"
+            return False, "model does not advertise vision through Ollama /api/show"
+        except (httpx.HTTPError, ValueError) as exc:
+            return False, f"could not inspect Ollama model capabilities ({exc})"
 
     def _base(self) -> str:
         if self._manage:

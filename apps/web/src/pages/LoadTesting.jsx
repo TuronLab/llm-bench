@@ -52,8 +52,9 @@ export default function LoadTesting() {
     const grouped = new Map();
     results.forEach((result) => {
       const signature = JSON.stringify(result.metadata || {});
-      const key = `${result.model}\u0000${result.provider}\u0000${signature}`;
-      if (!grouped.has(key)) grouped.set(key, { model: result.model, provider: result.provider, metadata: result.metadata || {}, values: {} });
+      const mode = result.mode || "load";
+      const key = `${result.model}\u0000${result.provider}\u0000${mode}\u0000${signature}`;
+      if (!grouped.has(key)) grouped.set(key, { model: result.model, provider: result.provider, mode, metadata: result.metadata || {}, values: {} });
       grouped.get(key).values[result.concurrent_users] = result;
     });
     return { concurrentUsers: levels, rows: [...grouped.values()].sort((a, b) => a.model.localeCompare(b.model) || a.provider.localeCompare(b.provider)) };
@@ -67,6 +68,7 @@ export default function LoadTesting() {
   const metricValue = (row, key) => {
     if (key === "model") return row.model;
     if (key === "provider") return row.provider;
+    if (key === "mode") return row.mode;
     const [level, metric] = key.split(":");
     return row.values[level]?.metrics?.[metric] ?? null;
   };
@@ -98,25 +100,26 @@ export default function LoadTesting() {
       <div className="panel" style={{ overflowX: "auto" }}>
         <table className="load_testing-table">
           <thead>
-            <tr><th rowSpan="2" className="sortable-header" onClick={() => toggleSort("model")}>Model {indicator("model")}</th><th rowSpan="2">Provider</th><th rowSpan="2">Metadata</th>{concurrentUsers.map((level) => <th key={level} colSpan="5" className="group-header">{level} concurrent users</th>)}</tr>
+            <tr><th rowSpan="2" className="sortable-header" onClick={() => toggleSort("model")}>Model {indicator("model")}</th><th rowSpan="2">Provider</th><th rowSpan="2" className="sortable-header" onClick={() => toggleSort("mode")}>Mode {indicator("mode")}</th><th rowSpan="2">Status</th><th rowSpan="2">Metadata</th>{concurrentUsers.map((level) => <th key={level} colSpan="5" className="group-header">{level} concurrent users</th>)}</tr>
             <tr>{concurrentUsers.flatMap((level) => [<th key={`${level}-ttft`} className="sortable-header metric-group-start" onClick={() => toggleSort(`${level}:ttft_p50_seconds`)}>TTFT p50 {indicator(`${level}:ttft_p50_seconds`)}</th>, <th key={`${level}-latency`} className="sortable-header" onClick={() => toggleSort(`${level}:latency_p95_seconds`)}>Latency p95 {indicator(`${level}:latency_p95_seconds`)}</th>, <th key={`${level}-perceived`} className="sortable-header" onClick={() => toggleSort(`${level}:perceived_tokens_per_second_mean`)}>Perceived tok/s {indicator(`${level}:perceived_tokens_per_second_mean`)}</th>, <th key={`${level}-rate`} className="sortable-header" onClick={() => toggleSort(`${level}:output_tokens_per_second`)}>Total output tok/s {indicator(`${level}:output_tokens_per_second`)}</th>, <th key={`${level}-errors`} className="sortable-header" onClick={() => toggleSort(`${level}:error_rate`)}>Errors {indicator(`${level}:error_rate`)}</th>])}</tr>
           </thead>
           <tbody>
             {groupedRows.map((row) => {
               const showModel = row.model !== previousModel;
               previousModel = row.model;
-              return <tr key={`${row.model}-${row.provider}-${JSON.stringify(row.metadata)}`}>
+              const incompatible = Object.values(row.values).some((result) => result.status === "Incompatible");
+              return <tr key={`${row.model}-${row.provider}-${row.mode}-${JSON.stringify(row.metadata)}`}>
                 {showModel && <td rowSpan={modelCounts[row.model]}><a href={`/model/${encodeURIComponent(row.model)}?from=load_testing`}>{row.model}</a></td>}
-                <td>{row.provider}</td><td title={formatMetadata(row.metadata)} style={{ textAlign: "left" }}><Metadata value={{ ...(row.metadata.common || {}), ...(row.metadata.extra_conf || {}), ...(row.metadata.resources || {}), input: shorten(Object.values(row.values)[0]?.input_filename || Object.values(row.values)[0]?.input || "") }} /></td>
+                <td>{row.provider}</td><td>{row.mode}</td><td>{incompatible ? "Incompatible" : "Completed"}</td><td title={formatMetadata(row.metadata)} style={{ textAlign: "left" }}><Metadata value={{ ...(row.metadata.common || {}), ...(row.metadata.extra_conf || {}), ...(row.metadata.resources || {}), input: shorten(Object.values(row.values)[0]?.input_filename || Object.values(row.values)[0]?.input || "") }} /></td>
                 {concurrentUsers.flatMap((level) => {
                   const result = row.values[level];
                   const metrics = result?.metrics;
                   return [
-                    <td key={`${level}-ttft`} className="metric-group-start">{formatSeconds(metrics?.ttft_p50_seconds)}</td>,
-                    <td key={`${level}-latency`}>{formatSeconds(metrics?.latency_p95_seconds)}</td>,
-                    <td key={`${level}-perceived`}>{formatRate(metrics?.perceived_tokens_per_second_mean)}{metrics?.tokens_estimated ? "*" : ""}</td>,
-                    <td key={`${level}-rate`}>{formatRate(metrics?.output_tokens_per_second)}{metrics?.tokens_estimated ? "*" : ""}</td>,
-                    <td key={`${level}-errors`}>{metrics ? `${metrics.failed_requests}/${metrics.requests}` : "-"}</td>,
+                    <td key={`${level}-ttft`} className="metric-group-start">{result?.status === "Incompatible" ? "Incompatible" : formatSeconds(metrics?.ttft_p50_seconds)}</td>,
+                    <td key={`${level}-latency`}>{result?.status === "Incompatible" ? "Incompatible" : formatSeconds(metrics?.latency_p95_seconds)}</td>,
+                    <td key={`${level}-perceived`}>{result?.status === "Incompatible" ? "Incompatible" : <>{formatRate(metrics?.perceived_tokens_per_second_mean)}{metrics?.tokens_estimated ? "*" : ""}</>}</td>,
+                    <td key={`${level}-rate`}>{result?.status === "Incompatible" ? "Incompatible" : <>{formatRate(metrics?.output_tokens_per_second)}{metrics?.tokens_estimated ? "*" : ""}</>}</td>,
+                    <td key={`${level}-errors`}>{result?.status === "Incompatible" ? "Incompatible" : metrics ? `${metrics.failed_requests}/${metrics.requests}` : "-"}</td>,
                   ];
                 })}
               </tr>;

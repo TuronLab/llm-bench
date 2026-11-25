@@ -85,7 +85,7 @@ th.group-header { text-align: center; border-left: 1px solid var(--border); }
 .load_testing-table th, .load_testing-table td { vertical-align: middle; text-align: center; }
 .load_testing-table td.metric-group-start, .load_testing-table th.metric-group-start { border-left: 1px solid var(--border); }
 .load_testing-table thead tr:first-child th.group-header { border-left: 1px solid var(--border); }
-.load_testing-table thead tr:first-child th:nth-child(3) { border-right: 1px solid var(--border); }
+.load_testing-table thead tr:first-child th:nth-child(5) { border-right: 1px solid var(--border); }
 
 td.score-cell { cursor: pointer; color: var(--accent); }
 td.score-cell:hover { text-decoration: underline; }

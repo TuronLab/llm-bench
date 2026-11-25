@@ -13,7 +13,7 @@ The CLI is available as the native `llm-bench` command or as the Compose `cli` c
 ## What happens when an experiment runs
 
 1. The API validates and persists an **experiment definition**.
-2. It creates one job for each provider/model/benchmark combination and, when configured, each provider/model/concurrency-level combination for load testing.
+2. It creates one job for each provider/model/benchmark combination and, when configured, each provider/model/load-test-mode/concurrency-level combination.
 3. For each configured provider, it constructs an instance from the registry.
 4. The provider starts a Docker container, loads a local model, or connects to an existing remote service.
 5. Once ready, the appropriate runner executes either `lm_eval` benchmarks or **concurrent streaming load tests**.

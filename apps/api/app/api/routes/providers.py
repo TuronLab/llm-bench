@@ -17,10 +17,23 @@ router = APIRouter(prefix="/providers", tags=["providers"])
 # ("Depending on the selected provider, dynamically request the appropriate
 # configuration").
 PROVIDER_CONFIG_SCHEMAS: dict[str, list[dict]] = {
+    "freetoken": [
+        {"key": "model", "label": "Model", "type": "string", "required": True},
+        {"key": "manage", "label": "Launch FreeToken", "type": "boolean", "default": True},
+        {"key": "host", "label": "Host", "type": "string", "default": "127.0.0.1"},
+        {"key": "port", "label": "Port", "type": "integer", "default": 1919},
+        {"key": "gpu", "label": "GPU", "type": "string", "default": "0"},
+        {"key": "max_running_requests", "label": "Max Running Requests", "type": "integer", "default": 4},
+    ],
     "vllm": [
         {"key": "model", "label": "Model", "type": "string", "required": True},
         {"key": "tensor_parallel_size", "label": "Tensor Parallelism", "type": "integer", "default": 1},
-        {"key": "gpu_memory_utilization", "label": "GPU Memory Utilization", "type": "number", "default": 0.9},
+        {
+            "key": "gpu_memory_utilization",
+            "label": "GPU Memory Utilization",
+            "type": "number",
+            "default": 0.9,
+        },
         {"key": "dtype", "label": "Dtype", "type": "string", "default": "auto"},
         {"key": "port", "label": "Port", "type": "integer", "default": 8000},
     ],
@@ -74,7 +87,7 @@ def list_models(provider_type: str, request: Request, name: str = "probe"):
     ...) are passed as query parameters and forwarded verbatim into the
     provider's options.
     """
-    if provider_type in ("vllm", "llamacpp"):
+    if provider_type in ("freetoken", "vllm", "llamacpp"):
         raise HTTPException(
             status_code=400,
             detail=(
@@ -85,9 +98,7 @@ def list_models(provider_type: str, request: Request, name: str = "probe"):
         )
     options = {k: v for k, v in request.query_params.items() if k != "name"}
     try:
-        provider = create_provider(
-            ProviderConfig(name=name, type=provider_type, options=options)
-        )
+        provider = create_provider(ProviderConfig(name=name, type=provider_type, options=options))
         return {"models": [m.__dict__ for m in provider.list_models()]}
     except (ProviderError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

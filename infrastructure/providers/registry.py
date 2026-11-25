@@ -11,13 +11,15 @@ No other file in the framework needs to change.
 from __future__ import annotations
 
 from infrastructure.providers.base import Provider, ProviderConfig
-from infrastructure.providers.llamacpp_provider import LlamaCppProvider
+from infrastructure.providers.freetoken_provider import FreeTokenProvider
 from infrastructure.providers.huggingface_provider import HuggingFaceProvider
+from infrastructure.providers.llamacpp_provider import LlamaCppProvider
 from infrastructure.providers.ollama_provider import OllamaProvider
 from infrastructure.providers.openai_compatible_provider import OpenAICompatibleProvider
 from infrastructure.providers.vllm_provider import VLLMProvider
 
 _REGISTRY: dict[str, type[Provider]] = {
+    "freetoken": FreeTokenProvider,
     "vllm": VLLMProvider,
     "ollama": OllamaProvider,
     "llamacpp": LlamaCppProvider,
@@ -40,7 +42,6 @@ def create_provider(config: ProviderConfig) -> Provider:
         cls = _REGISTRY[config.type]
     except KeyError as exc:
         raise ValueError(
-            f"Unknown provider type '{config.type}'. "
-            f"Available types: {', '.join(available_provider_types())}"
+            f"Unknown provider type '{config.type}'. Available types: {', '.join(available_provider_types())}"
         ) from exc
     return cls(config)

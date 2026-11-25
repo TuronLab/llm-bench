@@ -45,6 +45,15 @@ Remove `limit` for a final score. Use a small `limit` only for a smoke test, and
 
 `model` is required and selects the model that the vLLM process serves. Other useful options are `tensor_parallel_size`, `gpu_memory_utilization`, `dtype`, `gpus`, `hf_token`, and `host_models_dir`. See [`vllm.yaml`](https://github.com/TuronLab/llm-bench/blob/main/infrastructure/configs/providers/vllm.yaml).
 
+### FreeToken
+
+FreeToken runs locally with `ft serve` and exposes an OpenAI-compatible API. The
+provider starts one server per model; it requires FreeToken, its supported Linux
+and NVIDIA environment, and CUDA tooling on the host that runs the backend.
+Install it with `uv pip install "freetoken[accel]"`, then configure `model`,
+`gpu`, and optional `max_running_requests`. Set `manage: false` to use an
+already-running server. See [`freetoken.yaml`](../infrastructure/configs/providers/freetoken.yaml).
+
 ### Ollama
 
 With `manage: true` (the default), the framework creates an Ollama container. `pull_models` lists the tags to pull after it is ready, and `models_volume` can preserve downloads between runs. With `manage: false`, it connects to `host` and `port` instead and never starts or stops Ollama. See [`ollama.yaml`](https://github.com/TuronLab/llm-bench/blob/main/infrastructure/configs/providers/ollama.yaml).
@@ -193,10 +202,11 @@ must be checked against the installed harness version and task requirements.
 
 An experiment can also measure streamed chat-completion performance while the
 number of simultaneous virtual users increases. Add a `load_testing` section;
-each value in `concurrent_users` creates one load-test job for each provider and model. `input` is sent
-by every virtual user and `max_output_tokens` limits each response. The input
-can be literal text or a `file://` URI. Files are read as UTF-8 before the test
-starts, so every request uses exactly the same contents. Use
+each mode and value in `concurrent_users` creates one load-test job for each
+provider and model. `input` is sent by every virtual user and
+`max_output_tokens` limits each response. The input can be literal text or a
+`file://` URI. Files are read as UTF-8 before the test starts, so every request
+uses exactly the same contents. Use
 `file:///absolute/path/input.md` for an absolute path or
 `file://./relative/path/input.txt` for a relative path resolved by the process
 running the experiment (normally the backend container).
@@ -206,7 +216,9 @@ models:
   - llama3.2:1b
 load_testing:
   concurrent_users: [1, 2, 4, 8]
-  input: "file://./experiments/inputs/transformers.md"
+  modes:
+    - name: load
+      input: "file://./experiments/inputs/transformers.md"
   max_output_tokens: 128
   requests_per_user: 2
   temperature: 0

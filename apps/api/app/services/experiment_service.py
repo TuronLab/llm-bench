@@ -45,19 +45,18 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
-from infrastructure.providers.base import Provider, ProviderConfig, ProviderError
-from infrastructure.providers.registry import create_provider
-from core.runner.harness_runner import run_benchmark
+from core.runner.harness_runner import LOGS_DIR, run_benchmark
 from core.runner.load_testing_runner import run_load_testing_test
 from core.scheduler.job import ScheduledJob
 from core.scheduler.scheduler import Scheduler
+from infrastructure.providers.base import Provider, ProviderConfig
+from infrastructure.providers.registry import create_provider
 from infrastructure.storage.experiment_store import experiment_store
-from infrastructure.storage.result_store import result_store
 from infrastructure.storage.load_testing_store import load_testing_store
+from infrastructure.storage.result_store import result_store
 from infrastructure.storage.schemas import (
     ExperimentDefinition,
     ExperimentRecord,
@@ -72,12 +71,13 @@ logger = logging.getLogger("benchlab.services.experiments")
 # these, the framework must cycle the provider per model. Providers not in
 # this set (ollama, openai_compatible) are assumed capable of serving
 # whichever model each request asks for from a single running instance.
-SINGLE_MODEL_PROVIDER_TYPES = {"vllm", "llamacpp"}
+SINGLE_MODEL_PROVIDER_TYPES = {"freetoken", "vllm", "llamacpp"}
 
 # Maps a provider type to the option key that carries "which model to serve"
 # for single-model providers, so the service knows which key to override
 # per model in the loop below.
 _MODEL_OPTION_KEY = {
+    "freetoken": "model",
     "vllm": "model",
     "llamacpp": "model_path",
 }
@@ -108,8 +108,14 @@ def recover_interrupted_experiments() -> int:
     return recovered
 
 
-def _item_signature(definition: ExperimentDefinition, provider_name: str, model: str,
-                    benchmark: str | None = None, concurrent_users: int | None = None) -> dict[str, Any]:
+def _item_signature(
+    definition: ExperimentDefinition,
+    provider_name: str,
+    model: str,
+    benchmark: str | None = None,
+    concurrent_users: int | None = None,
+    load_testing_mode: str | None = None,
+) -> dict[str, Any]:
     """Canonical execution signature for one benchmark/load-test item."""
     data = definition.model_dump(mode="json", exclude={"name", "description", "benchmarks"})
     data["providers"] = [p for p in data["providers"] if (p.get("name") or p["type"]) == provider_name]
@@ -117,12 +123,20 @@ def _item_signature(definition: ExperimentDefinition, provider_name: str, model:
     if data.get("load_testing") is not None:
         data["load_testing"] = dict(data["load_testing"])
         data["load_testing"].pop("concurrent_users", None)
+        data["load_testing"].pop("input", None)
+        data["load_testing"]["modes"] = [
+            mode for mode in data["load_testing"].get("modes", []) if mode["name"] == load_testing_mode
+        ]
         data["load_testing"]["_item_concurrent_users"] = concurrent_users
-    data["_item"] = {"benchmark": benchmark, "concurrent_users": concurrent_users}
+    data["_item"] = {
+        "benchmark": benchmark,
+        "concurrent_users": concurrent_users,
+        "load_testing_mode": load_testing_mode,
+    }
     return data
 
 
-def _existing_item_signatures() -> dict[tuple[str, str, str, int | None], ExperimentRecord]:
+def _existing_item_signatures() -> dict[tuple[Any, ...], ExperimentRecord]:
     matches = {}
     for record in experiment_store.list_all():
         definition = record.definition
@@ -133,9 +147,10 @@ def _existing_item_signatures() -> dict[tuple[str, str, str, int | None], Experi
                     key = ("benchmark", provider_name, model, benchmark)
                     matches.setdefault(key, record)
                 if definition.load_testing:
-                    for users in definition.load_testing.concurrent_users:
-                        key = ("load_testing", provider_name, model, users)
-                        matches.setdefault(key, record)
+                    for mode in definition.load_testing.modes:
+                        for users in definition.load_testing.concurrent_users:
+                            key = ("load_testing", provider_name, model, mode.name, users)
+                            matches.setdefault(key, record)
     return matches
 
 
@@ -153,10 +168,16 @@ def create_experiment(definition: ExperimentDefinition, overwrite: bool = False)
         for provider_name in [provider.name or provider.type]
         for model in definition.models
         for benchmark in definition.benchmarks
-        if not (existing.get(("benchmark", provider_name, model, benchmark)) and
-                _item_signature(definition, provider_name, model, benchmark=benchmark) ==
-                _item_signature(existing[("benchmark", provider_name, model, benchmark)].definition,
-                                provider_name, model, benchmark=benchmark))
+        if not (
+            existing.get(("benchmark", provider_name, model, benchmark))
+            and _item_signature(definition, provider_name, model, benchmark=benchmark)
+            == _item_signature(
+                existing[("benchmark", provider_name, model, benchmark)].definition,
+                provider_name,
+                model,
+                benchmark=benchmark,
+            )
+        )
     ]
     if definition.load_testing:
         jobs.extend(
@@ -164,41 +185,89 @@ def create_experiment(definition: ExperimentDefinition, overwrite: bool = False)
                 experiment_id="",
                 provider_name=provider_name,
                 model=model,
-                benchmark=f"load_testing-{concurrent_users}",
+                benchmark=_load_testing_job_name(mode.name, concurrent_users),
                 kind="load_testing",
             )
             for provider in definition.providers
             for provider_name in [provider.name or provider.type]
             for model in definition.models
+            for mode in definition.load_testing.modes
             for concurrent_users in definition.load_testing.concurrent_users
-            if not (existing.get(("load_testing", provider_name, model, concurrent_users)) and
-                    _item_signature(definition, provider_name, model, concurrent_users=concurrent_users) ==
-                    _item_signature(existing[("load_testing", provider_name, model, concurrent_users)].definition,
-                                    provider_name, model, concurrent_users=concurrent_users))
+            if not (
+                existing.get(("load_testing", provider_name, model, mode.name, concurrent_users))
+                and _item_signature(
+                    definition,
+                    provider_name,
+                    model,
+                    concurrent_users=concurrent_users,
+                    load_testing_mode=mode.name,
+                )
+                == _item_signature(
+                    existing[("load_testing", provider_name, model, mode.name, concurrent_users)].definition,
+                    provider_name,
+                    model,
+                    concurrent_users=concurrent_users,
+                    load_testing_mode=mode.name,
+                )
+            )
         )
     record = ExperimentRecord(definition=definition, status=ExperimentStatus.DRAFT, jobs=jobs)
     for key, old in existing.items():
-        kind, provider_name, model, item = key
-        if (model in definition.models and provider_name in {p.name or p.type for p in definition.providers} and
-            ((kind == "benchmark" and item in definition.benchmarks) or
-             (kind == "load_testing" and definition.load_testing and item in definition.load_testing.concurrent_users))):
-            if _item_signature(definition, provider_name, model, benchmark=item if kind == "benchmark" else None,
-                               concurrent_users=item if kind == "load_testing" else None) == _item_signature(
-                               old.definition, provider_name, model, benchmark=item if kind == "benchmark" else None,
-                               concurrent_users=item if kind == "load_testing" else None):
-                skipped.append({"kind": kind, "provider": provider_name, "model": model,
-                                "benchmark": item if kind == "benchmark" else None,
-                                "concurrent_users": item if kind == "load_testing" else None,
-                                "existing_experiment_id": old.id,
-                                "existing_experiment": old.definition.model_dump(mode="json")})
+        kind, provider_name, model, *item_parts = key
+        item = item_parts[0] if kind == "benchmark" else tuple(item_parts)
+        if (
+            model in definition.models
+            and provider_name in {p.name or p.type for p in definition.providers}
+            and (
+                (kind == "benchmark" and item in definition.benchmarks)
+                or (
+                    kind == "load_testing"
+                    and definition.load_testing
+                    and item[-1] in definition.load_testing.concurrent_users
+                    and item[0] in {mode.name for mode in definition.load_testing.modes}
+                )
+            )
+        ):
+            if _item_signature(
+                definition,
+                provider_name,
+                model,
+                benchmark=item if kind == "benchmark" else None,
+                concurrent_users=item[-1] if kind == "load_testing" else None,
+                load_testing_mode=item[0] if kind == "load_testing" else None,
+            ) == _item_signature(
+                old.definition,
+                provider_name,
+                model,
+                benchmark=item if kind == "benchmark" else None,
+                concurrent_users=item[-1] if kind == "load_testing" else None,
+                load_testing_mode=item[0] if kind == "load_testing" else None,
+            ):
+                skipped.append(
+                    {
+                        "kind": kind,
+                        "provider": provider_name,
+                        "model": model,
+                        "benchmark": item if kind == "benchmark" else None,
+                        "concurrent_users": item[-1] if kind == "load_testing" else None,
+                        "load_testing_mode": item[0] if kind == "load_testing" else None,
+                        "existing_experiment_id": old.id,
+                        "existing_experiment": old.definition.model_dump(mode="json"),
+                    }
+                )
     record_skipped = skipped
     # Keep the information in the API response without changing the persisted schema.
     record.__dict__["skipped_items"] = record_skipped
     for job in record.jobs:
         job.experiment_id = record.id
     experiment_store.save(record)
-    logger.info("Created experiment %s (%s) with %d jobs; skipped %d equivalent items",
-                record.id, definition.name, len(jobs), len(skipped))
+    logger.info(
+        "Created experiment %s (%s) with %d jobs; skipped %d equivalent items",
+        record.id,
+        definition.name,
+        len(jobs),
+        len(skipped),
+    )
     return record
 
 
@@ -265,9 +334,13 @@ def _run_experiment(experiment_id: str) -> None:
         provider_name = provider_spec.name or provider_spec.type
         provider_type = provider_spec.type
         if provider_type in SINGLE_MODEL_PROVIDER_TYPES:
-            _run_single_model_provider_experiment(experiment_id, record, definition, provider_name, provider_type, provider_spec)
+            _run_single_model_provider_experiment(
+                experiment_id, record, definition, provider_name, provider_type, provider_spec
+            )
         else:
-            _run_shared_provider_experiment(experiment_id, record, definition, provider_name, provider_type, provider_spec)
+            _run_shared_provider_experiment(
+                experiment_id, record, definition, provider_name, provider_type, provider_spec
+            )
 
     _finalize_experiment_status(experiment_id)
 
@@ -281,7 +354,9 @@ def _run_shared_provider_experiment(
     provider_spec,
 ) -> None:
     """One provider instance, started once, serving every model in the experiment."""
-    provider_config = _build_provider_config(definition, provider_name, provider_type, provider_spec.options, provider_spec)
+    provider_config = _build_provider_config(
+        definition, provider_name, provider_type, provider_spec.options, provider_spec
+    )
 
     try:
         provider = create_provider(provider_config)
@@ -295,7 +370,9 @@ def _run_shared_provider_experiment(
         return
 
     scheduler = _new_scheduler(experiment_id, definition)
-    jobs_for_provider = [j for j in record.jobs if j.status == JobStatus.PENDING and j.provider_name == provider_name]
+    jobs_for_provider = [
+        j for j in record.jobs if j.status == JobStatus.PENDING and j.provider_name == provider_name
+    ]
     scheduled = [
         ScheduledJob(
             record=job,
@@ -339,7 +416,9 @@ def _run_single_model_provider_experiment(
 
         options = dict(provider_spec.options)
         options[model_option_key] = model
-        provider_config = _build_provider_config(definition, provider_name, provider_type, options, provider_spec)
+        provider_config = _build_provider_config(
+            definition, provider_name, provider_type, options, provider_spec
+        )
 
         try:
             provider = create_provider(provider_config)
@@ -355,7 +434,9 @@ def _run_single_model_provider_experiment(
             logger.error(
                 "Provider failed to start for model '%s' in experiment %s: %s. "
                 "Skipping this model and continuing with the rest.",
-                model, experiment_id, exc,
+                model,
+                experiment_id,
+                exc,
             )
             _fail_jobs_for_models(record, [model], str(exc))
             continue  # <-- the key behavior: move on to the next model
@@ -378,7 +459,9 @@ def _run_single_model_provider_experiment(
             # down the remaining models either.
             logger.exception(
                 "Unexpected error while benchmarking model '%s' in experiment %s; "
-                "continuing with remaining models.", model, experiment_id,
+                "continuing with remaining models.",
+                model,
+                experiment_id,
             )
             _fail_jobs_for_models(record, [model], str(exc), only_pending=True)
         finally:
@@ -436,7 +519,10 @@ def _make_job_runner(provider: Provider, job: JobRecord, definition: ExperimentD
         if job.kind == "load_testing":
             if definition.load_testing is None:  # Defensive: persisted malformed job.
                 raise RuntimeError("LoadTesting job is missing its configuration")
-            concurrent_users = int(job.benchmark.removeprefix("load_testing-"))
+            mode_name, concurrent_users = _load_testing_job_parts(job.benchmark)
+            mode = next((item for item in definition.load_testing.modes if item.name == mode_name), None)
+            if mode is None:
+                raise RuntimeError(f"LoadTesting job refers to unknown mode '{mode_name}'")
             load_generation = definition.generation.model_dump(exclude_none=True)
             # Load-test-specific controls take precedence when explicitly
             # configured. Defaults are not considered an override.
@@ -444,12 +530,19 @@ def _make_job_runner(provider: Provider, job: JobRecord, definition: ExperimentD
                 load_generation["temperature"] = definition.load_testing.temperature
             if "max_output_tokens" in definition.load_testing.model_fields_set:
                 load_generation["max_tokens"] = definition.load_testing.max_output_tokens
+            if mode.max_output_tokens is not None:
+                load_generation["max_tokens"] = mode.max_output_tokens
             result = run_load_testing_test(
-                provider=provider, model=job.model, config=definition.load_testing,
-                concurrent_users=concurrent_users, generation=load_generation
+                provider=provider,
+                model=job.model,
+                config=definition.load_testing,
+                concurrent_users=concurrent_users,
+                mode=mode,
+                generation=load_generation,
             )
             path = load_testing_store.append(result)
             job.result_path = str(path)
+            _write_load_testing_log(job, result)
             return
         benchmark_args = dict(definition.extra_harness_args)
         generation = definition.generation.model_dump(exclude_none=True)
@@ -468,9 +561,42 @@ def _make_job_runner(provider: Provider, job: JobRecord, definition: ExperimentD
     return _runner
 
 
-def _on_job_status_change(
-    experiment_id: str, job_id: str, status: JobStatus, error: Optional[str]
-) -> None:
+def _load_testing_job_name(mode: str, concurrent_users: int) -> str:
+    return f"load_testing:{mode}:{concurrent_users}"
+
+
+def _load_testing_job_parts(value: str) -> tuple[str, int]:
+    """Parse current jobs and the pre-modes ``load_testing-<users>`` shape."""
+    if value.startswith("load_testing:"):
+        _, mode, users = value.split(":", 2)
+        return mode, int(users)
+    return "load", int(value.removeprefix("load_testing-"))
+
+
+def _write_load_testing_log(job: JobRecord, result) -> None:
+    """Persist the outcome of a load-test job for the experiment log endpoint."""
+    log_path = LOGS_DIR / job.experiment_id / f"{job.id}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    if result.status == "Incompatible":
+        lines = [
+            f"Load testing mode: {result.mode}",
+            "Incompatible",
+            *result.metrics.get("errors", []),
+            "No image request was sent.",
+        ]
+    else:
+        lines = [
+            f"Load testing mode: {result.mode}",
+            "Completed",
+            f"Requests: {result.metrics.get('successful_requests')}/{result.metrics.get('requests')}",
+            f"TTFT p50: {result.metrics.get('ttft_p50_seconds')}",
+            f"Output tok/s: {result.metrics.get('output_tokens_per_second')}",
+        ]
+    log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    job.log_path = str(log_path)
+
+
+def _on_job_status_change(experiment_id: str, job_id: str, status: JobStatus, error: Optional[str]) -> None:
     record = experiment_store.get(experiment_id)
     if record is None:
         return
@@ -490,7 +616,10 @@ def _on_job_status_change(
 
 
 def _fail_jobs_for_models(
-    record: ExperimentRecord, models: list[str], error: str, only_pending: bool = False,
+    record: ExperimentRecord,
+    models: list[str],
+    error: str,
+    only_pending: bool = False,
     provider_name: str | None = None,
 ) -> None:
     """Mark every (still-pending) job for the given models as FAILED, without touching other models' jobs."""

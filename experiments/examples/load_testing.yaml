@@ -15,8 +15,19 @@ models:
 # Benchmarks can be omitted for a load_testing-only experiment.
 load_testing:
     concurrent_users: [1, 2, 4, 8]
-    # The backend reads this UTF-8 Markdown file once before starting the burst.
-    input: "file://./experiments/inputs/load-testing-long-prompt.md"
+    modes:
+      # The original normal load test, now named explicitly.
+      - name: load
+        input: "file://./experiments/inputs/load-testing-load-prompt.md"
+      # 64 copies make a roughly 15,000-word prompt. The long context and
+      # output budget exercise prefill and KV-cache behaviour.
+      - name: long-context
+        input: "file://./experiments/inputs/load-testing-load-prompt.md"
+        input_repetitions: 64
+        max_output_tokens: 4096
+      - name: vision
+        input: "Describe this image in detail, including the subject, composition, colours, lighting, and visible artefacts."
+        image: "file://./experiments/assets/lena.png"
     max_output_tokens: 128
     requests_per_user: 2
     temperature: 0

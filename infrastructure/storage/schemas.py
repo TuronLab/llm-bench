@@ -49,7 +49,9 @@ class ExecutionConfig(BaseModel):
 class ProviderSpec(BaseModel):
     """The provider + its instance configuration, as declared in an experiment."""
 
-    type: str = Field(..., description="Provider type, e.g. 'vllm', 'ollama', 'llamacpp', 'openai_compatible'")
+    type: str = Field(
+        ..., description="Provider type, e.g. 'vllm', 'ollama', 'llamacpp', 'openai_compatible'"
+    )
     name: Optional[str] = Field(default=None, description="Instance name; defaults to the type if omitted")
     options: dict[str, Any] = Field(default_factory=dict)
     keep_alive: bool = False
@@ -57,14 +59,66 @@ class ProviderSpec(BaseModel):
 
 
 class LoadTestingConfig(BaseModel):
-    """Load-test settings. Each entry in ``concurrent_users`` becomes one job per model."""
+    """Load-test settings. Every mode and concurrency level becomes one job per model."""
 
-    concurrent_users: list[Annotated[int, Field(ge=1)]] = Field(..., min_length=1, description="Concurrent users to test")
-    input: str = Field(..., min_length=1, description="Prompt text or file:// URI to a UTF-8 .txt/.md file")
+    concurrent_users: list[Annotated[int, Field(ge=1)]] = Field(
+        ..., min_length=1, description="Concurrent users to test"
+    )
+    modes: list["LoadTestingModeConfig"] = Field(default_factory=list)
+    # Kept so experiment files created before named modes remain valid. New
+    # definitions should use ``modes``.
+    input: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        description="Legacy prompt text or file:// URI to a UTF-8 .txt/.md file",
+    )
     max_output_tokens: int = Field(default=128, ge=1)
     requests_per_user: int = Field(default=1, ge=1)
     temperature: float = Field(default=0, ge=0)
     timeout_seconds: float = Field(default=120, gt=0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_legacy_input(cls, values: Any) -> Any:
+        if isinstance(values, dict) and not values.get("modes") and values.get("input"):
+            values = dict(values)
+            values["modes"] = [{"name": "load", "input": values["input"]}]
+        return values
+
+    @model_validator(mode="after")
+    def validate_modes(self) -> "LoadTestingConfig":
+        if not self.modes:
+            raise ValueError("load_testing requires at least one mode")
+        names = [mode.name for mode in self.modes]
+        if len(names) != len(set(names)):
+            raise ValueError("load_testing mode names must be unique")
+        return self
+
+
+class LoadTestingModeConfig(BaseModel):
+    """One prompt or multimodal payload in a load-test suite."""
+
+    name: str = Field(
+        ...,
+        min_length=1,
+        pattern=r"^[a-z0-9][a-z0-9_-]*$",
+        description="Stable lowercase name displayed with the result",
+    )
+    input: str = Field(..., min_length=1, description="Prompt text or file:// URI to a UTF-8 .txt/.md file")
+    image: Optional[str] = Field(
+        default=None,
+        description="Optional file:// URI to a PNG, JPEG, WebP, or GIF image",
+    )
+    input_repetitions: int = Field(
+        default=1,
+        ge=1,
+        description="Number of times to repeat the prompt before sending it",
+    )
+    max_output_tokens: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description="Optional mode-specific output-token limit",
+    )
 
 
 class GenerationConfig(BaseModel):
@@ -181,6 +235,8 @@ class LoadTestingResult(BaseModel):
     model: str
     provider: str
     concurrent_users: int
+    mode: str = "load"
+    status: str = "Completed"
     timestamp: datetime = Field(default_factory=datetime.utcnow)
     input: str
     prompt: str = ""

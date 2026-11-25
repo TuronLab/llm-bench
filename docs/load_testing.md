@@ -8,13 +8,22 @@ production traffic pattern.
 
 ## Configuration
 
-The `load_testing` section in an experiment creates one load-test job for every
-model and every value in `concurrent_users`:
+The `load_testing` section creates one job for every model, named mode, and
+value in `concurrent_users`:
 
 ```yaml
 load_testing:
   concurrent_users: [1, 2, 4, 8]
-  input: "file://./experiments/inputs/load-testing-long-prompt.md"
+  modes:
+    - name: load
+      input: "file://./experiments/inputs/load-testing-load-prompt.md"
+    - name: long-context
+      input: "file://./experiments/inputs/load-testing-load-prompt.md"
+      input_repetitions: 64
+      max_output_tokens: 4096
+    - name: vision
+      input: "Describe this image in detail."
+      image: "file://./experiments/assets/lena.png"
   max_output_tokens: 128
   requests_per_user: 2
   timeout_seconds: 120
@@ -28,9 +37,16 @@ generation:
   seed: 42
 ```
 
-`input` can be literal text or a UTF-8 `.txt`/`.md` `file://` URI. When it is a
-file, it is read once before the burst starts, so every request uses the same
-prompt. `max_output_tokens` is passed to the provider as `max_tokens`.
+Each mode's `input` can be literal text or a UTF-8 `.txt`/`.md` `file://` URI.
+`input_repetitions` constructs a deterministic long context without storing a
+large duplicate file. A mode can override `max_output_tokens`.
+
+An `image` turns a mode into an OpenAI-style multimodal request. Before sending
+it, the runner checks provider capability metadata (and Ollama's model
+inspection endpoint). If image support is absent or unknown, no image request
+is made; the result and job log say `Incompatible`. Use `vision_models` or
+`vision_capable: true` in provider options only when the server cannot expose
+capabilities through its API.
 
 > **Warning:** Values explicitly configured in `load_testing` override the
 > corresponding values in the experiment-level `generation` block. Therefore,
@@ -57,7 +73,7 @@ start gate so that the initial requests begin as close together as practical.
 The executor limits the number of active requests to the configured concurrency
 level; additional requests wait for a worker to become available.
 
-Each task sends an HTTP `POST` request to the provider's
+Each text task sends an HTTP `POST` request to the provider's
 `/chat/completions` endpoint with a payload equivalent to:
 
 ```json
@@ -75,7 +91,8 @@ The response is consumed as Server-Sent Events. Content from each streamed
 delta is accumulated until `[DONE]`. If the provider reports
 `completion_tokens`, that usage value is used. Otherwise, output tokens are
 estimated with `len(text.split())`, and the result is marked with
-`tokens_estimated: true`.
+`tokens_estimated: true`. Vision modes use the same metrics, with an
+OpenAI-compatible text and `image_url` content array.
 
 ## Per-request measurements
 

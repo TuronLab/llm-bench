@@ -19,7 +19,7 @@ raw output, and metrics, and exposes the same workflow through a REST API, CLI,
 and web dashboard. Docker images install Python dependencies with
 [uv](https://docs.astral.sh/uv/) for faster, cached builds.
 
-The project is intended for controlled comparisons that public leaderboards do not always cover: model revisions, quantized variants, and configurations deployed on your own hardware. It supports **vLLM**, **Ollama**, **llama.cpp/GGUF**, and existing **∫OpenAI-compatible APIs**∫.
+The project is intended for controlled comparisons that public leaderboards do not always cover: model revisions, quantized variants, and configurations deployed on your own hardware. It supports **FreeToken**, **vLLM**, **Ollama**, **llama.cpp/GGUF**, and existing **∫OpenAI-compatible APIs**∫.
 
 All experiment results and execution state can be persisted either as **JSON
 files** or in a **SQLite database**, depending on the selected storage backend.
@@ -76,7 +76,9 @@ benchmarks:
 
 load_testing:
   concurrent_users: [1, 2, 4]
-  input: "Tell me a short story about a robot."  # You can also refer to a `txt` or `md` file with the prefix `file`. For example "file://path/to/yourfile.md"
+  modes:
+    - name: load
+      input: "Tell me a short story about a robot."
   max_output_tokens: 64
   requests_per_user: 5
 ```
@@ -175,13 +177,15 @@ Load tests measure serving performance under concurrent requests. An experiment 
 run the same test at several concurrency levels and record latency, time to first
 token, output speed, throughput, and errors for every model and provider.
 
-Configure them with the `load_testing` section in an experiment definition. The
-`input` can contain prompt text directly or point to a UTF-8 Markdown/text file:
+Configure them with the `load_testing` section in an experiment definition. Each
+named mode can contain prompt text directly or point to a UTF-8 Markdown/text file:
 
 ```yaml
 load_testing:
   concurrent_users: [1, 2, 4, 8]
-  input: "file://./experiments/inputs/load-testing-long-prompt.md"
+  modes:
+    - name: load
+      input: "file://./experiments/inputs/load-testing-load-prompt.md"
   max_output_tokens: 128
   requests_per_user: 2
 ```
@@ -216,7 +220,7 @@ Web dashboard or `bench` CLI
 ### Load testing
 
 For load-testing experiments, the API starts or connects to each configured
-provider, then schedules one job for every provider/model/concurrency-level
+provider, then schedules one job for every provider/model/mode/concurrency-level
 combination. Each job sends concurrent streaming requests and records TTFT,
 latency, throughput, output speed, and errors.
 

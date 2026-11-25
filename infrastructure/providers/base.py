@@ -112,9 +112,7 @@ class Provider(abc.ABC):
                 return
             time.sleep(poll_interval)
         self.status = ProviderStatus.ERROR
-        raise ProviderError(
-            f"Provider '{self.config.name}' did not become ready within {timeout}s"
-        )
+        raise ProviderError(f"Provider '{self.config.name}' did not become ready within {timeout}s")
 
     @abc.abstractmethod
     def _health_check(self) -> bool:
@@ -137,6 +135,44 @@ class Provider(abc.ABC):
         """Return the API key to use, if any. Defaults to none (local providers)."""
         return self.config.options.get("api_key")
 
+    def vision_compatibility(self, model: str) -> tuple[bool, str]:
+        """Discover whether ``model`` accepts OpenAI-style image content.
+
+        A negative result intentionally means that no image request should be
+        attempted. Providers may override this when they expose a richer
+        model-inspection API than ``/v1/models``.
+        """
+        configured = self._configured_vision_compatibility(model)
+        if configured is not None:
+            return configured
+        endpoint = self.endpoint().rstrip("/")
+        if not endpoint:
+            return False, "provider does not expose an OpenAI-compatible endpoint"
+        try:
+            import httpx
+
+            headers = {"Authorization": f"Bearer {self.api_key()}"} if self.api_key() else {}
+            response = httpx.get(f"{endpoint}/models", headers=headers, timeout=10.0)
+            response.raise_for_status()
+            candidates = response.json().get("data", [])
+        except Exception as exc:  # noqa: BLE001 - capability discovery must not send an image on failure
+            return False, f"could not inspect model capabilities ({exc})"
+        model_info = next((item for item in candidates if item.get("id") == model), None)
+        if model_info and _advertises_image_input(model_info):
+            return True, "model advertises image input through /models"
+        return False, "model does not advertise image input support through /models"
+
+    def _configured_vision_compatibility(self, model: str) -> tuple[bool, str] | None:
+        """Return an explicit user declaration, if the provider has one."""
+        if isinstance(self.config.options.get("vision_capable"), bool):
+            return self.config.options["vision_capable"], "vision_capable provider option"
+        vision_models = self.config.options.get("vision_models", [])
+        if isinstance(vision_models, str):
+            vision_models = [vision_models]
+        if isinstance(vision_models, list) and ("*" in vision_models or model in vision_models):
+            return True, "model is listed in the vision_models provider option"
+        return None
+
     def harness_model_type(self) -> str:
         """
         Return the lm-evaluation-harness `--model` value appropriate for this
@@ -156,7 +192,9 @@ class Provider(abc.ABC):
         args = {
             "model": model,
             "base_url": f"{base}/chat/completions",
-            "num_concurrent": 1 if not self.config.supports_concurrency else self.config.options.get("num_concurrent", 4),
+            "num_concurrent": 1
+            if not self.config.supports_concurrency
+            else self.config.options.get("num_concurrent", 4),
             "max_retries": 3,
             "tokenized_requests": False,
         }
@@ -170,3 +208,40 @@ class Provider(abc.ABC):
 
     def __repr__(self) -> str:  # pragma: no cover - convenience only
         return f"<{self.__class__.__name__} name={self.config.name!r} status={self.status.value}>"
+
+
+def _advertises_image_input(model_info: dict[str, Any]) -> bool:
+    """Recognize common OpenAI-compatible capability fields without guessing."""
+    modality_keys = {
+        "capabilities",
+        "features",
+        "input_modalities",
+        "input_types",
+        "modalities",
+        "supported_input_types",
+        "supported_modalities",
+    }
+    for key, value in model_info.items():
+        normalized_key = str(key).lower()
+        if normalized_key in {"vision", "supports_vision", "image_input", "supports_images"}:
+            if value is True:
+                return True
+        if normalized_key in modality_keys and _contains_image_modality(value):
+            return True
+        if isinstance(value, dict) and _advertises_image_input(value):
+            return True
+    return False
+
+
+def _contains_image_modality(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.lower() in {"image", "vision", "image_url"}
+    if isinstance(value, list):
+        return any(_contains_image_modality(item) for item in value)
+    if isinstance(value, dict):
+        return any(
+            (str(key).lower() in {"vision", "image", "image_input", "supports_vision"} and item is True)
+            or _contains_image_modality(item)
+            for key, item in value.items()
+        )
+    return False

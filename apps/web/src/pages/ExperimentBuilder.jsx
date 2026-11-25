@@ -31,7 +31,8 @@ export default function ExperimentBuilder() {
   const [workers, setWorkers] = useState(2);
   const [loadTestingEnabled, setLoadTestingEnabled] = useState(false);
   const [concurrentUsers, setConcurrentUsers] = useState("1, 2, 4, 8");
-  const [loadTestingInput, setLoadTestingInput] = useState("");
+  const [loadTestingInput, setLoadTestingInput] = useState("file://./experiments/inputs/load-testing-load-prompt.md");
+  const [loadTestModes, setLoadTestModes] = useState({ load: true, "long-context": true, vision: true });
   const [maxOutputTokens, setMaxOutputTokens] = useState(128);
   const [requestsPerUser, setRequestsPerUser] = useState(1);
   const [temperature, setTemperature] = useState(0);
@@ -78,10 +79,14 @@ export default function ExperimentBuilder() {
     .split(",")
     .map((value) => Number(value.trim()))
     .filter((value) => Number.isInteger(value) && value > 0);
+  const selectedLoadModes = Object.entries(loadTestModes)
+    .filter(([, enabled]) => enabled)
+    .map(([name]) => name);
   const hasValidLoadTesting = loadTestingEnabled
     && parsedConcurrentUsers.length > 0
     && parsedConcurrentUsers.length === concurrentUsers.split(",").filter((value) => value.trim()).length
-    && Boolean(loadTestingInput.trim())
+    && selectedLoadModes.length > 0
+    && (!(loadTestModes.load || loadTestModes["long-context"]) || Boolean(loadTestingInput.trim()))
     && Number(maxOutputTokens) > 0
     && Number(requestsPerUser) > 0
     && Number(temperature) >= 0
@@ -109,6 +114,20 @@ export default function ExperimentBuilder() {
         ...(applyChatTemplate ? { apply_chat_template: true } : {}),
         ...additionalArgs,
       };
+      const modes = [
+        loadTestModes.load && { name: "load", input: loadTestingInput.trim() },
+        loadTestModes["long-context"] && {
+          name: "long-context",
+          input: loadTestingInput.trim(),
+          input_repetitions: 64,
+          max_output_tokens: 4096,
+        },
+        loadTestModes.vision && {
+          name: "vision",
+          input: "Describe this image in detail, including the subject, composition, colours, lighting, and visible artefacts.",
+          image: "file://./experiments/assets/lena.png",
+        },
+      ].filter(Boolean);
       const definition = {
         name,
         providers: [{ type: providerType, options: providerOptions }],
@@ -118,7 +137,7 @@ export default function ExperimentBuilder() {
         extra_harness_args: harnessArgs,
         load_testing: loadTestingEnabled ? {
           concurrent_users: parsedConcurrentUsers,
-          input: loadTestingInput.trim(),
+          modes,
           max_output_tokens: Number(maxOutputTokens),
           requests_per_user: Number(requestsPerUser),
           temperature: Number(temperature),
@@ -285,7 +304,22 @@ export default function ExperimentBuilder() {
                 />
                 <p className="field-help">Enter one or more positive whole numbers, separated by commas.</p>
 
-                <label>Input prompt or file URI *</label>
+                <label>Test modes *</label>
+                <div className="chip-list">
+                  {["load", "long-context", "vision"].map((modeName) => (
+                    <label key={modeName} className="checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={loadTestModes[modeName]}
+                        onChange={(e) => setLoadTestModes((current) => ({ ...current, [modeName]: e.target.checked }))}
+                      />
+                      {modeName === "load" ? "Load" : modeName === "long-context" ? "Long context" : "Vision (Lena)"}
+                    </label>
+                  ))}
+                </div>
+                <p className="field-help">Long context repeats the load prompt 64 times and allows 4,096 output tokens. Vision checks image support before sending Lena.</p>
+
+                <label>Load prompt or file URI {(loadTestModes.load || loadTestModes["long-context"]) ? "*" : ""}</label>
                 <textarea
                   rows="4"
                   value={loadTestingInput}
@@ -320,8 +354,8 @@ export default function ExperimentBuilder() {
                 <tr><th>Benchmarks</th><td>{selectedBenchmarks.join(", ")}</td></tr>
                 <tr><th>Execution</th><td>{mode}{mode === "parallel" ? ` (${workers} workers)` : ""}</td></tr>
                 <tr><th>Harness options</th><td>{harnessLimit ? `limit=${harnessLimit}` : "Full dataset"}{applyChatTemplate ? ", chat template" : ""}</td></tr>
-                <tr><th>Load testing</th><td>{loadTestingEnabled ? `${parsedConcurrentUsers.join(", ")} concurrent users` : "Not included"}</td></tr>
-                <tr><th>Total jobs</th><td>{models.length * (selectedBenchmarks.length + (loadTestingEnabled ? parsedConcurrentUsers.length : 0))}</td></tr>
+                <tr><th>Load testing</th><td>{loadTestingEnabled ? `${selectedLoadModes.join(", ")} at ${parsedConcurrentUsers.join(", ")} concurrent users` : "Not included"}</td></tr>
+                <tr><th>Total jobs</th><td>{models.length * (selectedBenchmarks.length + (loadTestingEnabled ? parsedConcurrentUsers.length * selectedLoadModes.length : 0))}</td></tr>
               </tbody>
             </table>
           </div>
