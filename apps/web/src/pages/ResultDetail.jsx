@@ -15,7 +15,7 @@ export default function ResultDetail() {
     setDeleting(true);
     try {
       await api.deleteDetailedResult(model, benchmark, result.metadata.timestamp);
-      window.location.href = "/";
+      window.location.href = "/benchmarks";
     } catch (e) {
       setError(e.message);
       setDeleting(false);
@@ -42,7 +42,7 @@ export default function ResultDetail() {
 
   return (
     <div>
-      <Link to="/" style={{ color: "var(--muted)", fontSize: 13 }}>&larr; Back to dashboard</Link>
+      <Link to="/benchmarks" style={{ color: "var(--muted)", fontSize: 13 }}>&larr; Back to benchmarks</Link>
       <h1>{model}</h1>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <p className="subtitle">Benchmark: {benchmark}</p>

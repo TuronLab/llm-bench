@@ -1,0 +1,10 @@
+.git
+.venv
+.mlx-venv
+**/node_modules
+**/dist
+**/__pycache__
+*.pyc
+models
+results
+logs

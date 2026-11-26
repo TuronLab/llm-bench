@@ -201,7 +201,9 @@ def run_benchmark(
 
     metadata = ResultMetadata(
         model=model,
-        provider=provider.config.name,
+        # Keep custom instance names out of result presentation; this field
+        # is the provider implementation (for example, ``vllm_mlx``).
+        provider=provider.config.type,
         benchmark=benchmark,
         timestamp=datetime.utcnow(),
         duration_seconds=duration,

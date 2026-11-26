@@ -170,6 +170,51 @@ class DockerContainerRuntime:
         except NotFound:
             return False
 
+    def memory_sample(self, name: str) -> dict | None:
+        """Sum resident memory of the container's processes, never host totals."""
+        try:
+            container = self._client.containers.get(name)
+            top = container.top(ps_args="-eo pid,rss")
+            columns = [column.upper() for column in top["Titles"]]
+            pid_col, rss_col = columns.index("PID"), columns.index("RSS")
+            rows = top["Processes"]
+            if not rows:
+                return None
+            pids = {int(row[pid_col]) for row in rows}
+            rss = sum(int(row[rss_col]) for row in rows) * 1024
+        except (APIError, ValueError, KeyError, TypeError, IndexError):
+            return None
+        return {"memory_bytes": rss, "gpu_bytes": self._gpu_process_memory(container, pids),
+                "type": "Unknown", "source": "container_process_rss"}
+
+    @staticmethod
+    def _gpu_process_memory(container, host_pids: set[int]) -> int | None:
+        # NVML normally reports host PIDs, but some drivers expose namespace PIDs.
+        # Refuse ambiguous mappings instead of attributing another process's VRAM.
+        try:
+            proc = container.exec_run(["ls", "/proc"])
+            if proc.exit_code != 0:
+                return None
+            local_pids = {int(value) for value in proc.output.decode().split() if value.isdigit()}
+            result = container.exec_run([
+                "nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"
+            ])
+            if result.exit_code != 0:
+                return None
+            matches = []
+            for line in result.output.decode().splitlines():
+                pid_text, memory_text = [part.strip() for part in line.split(",", 1)]
+                pid = int(pid_text)
+                if pid in local_pids and pid not in host_pids:
+                    return None
+                if pid in host_pids:
+                    if not memory_text.isdigit():
+                        return None
+                    matches.append(int(memory_text) * 1024**2)
+            return sum(matches) if matches else None
+        except (APIError, ValueError, AttributeError, UnicodeDecodeError):
+            return None
+
     def list_managed(self) -> list[dict[str, Any]]:
         containers = self._client.containers.list(
             all=True, filters={"label": f"{self.LABEL_KEY}=true"}

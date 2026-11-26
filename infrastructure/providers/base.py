@@ -135,6 +135,23 @@ class Provider(abc.ABC):
         """Return the API key to use, if any. Defaults to none (local providers)."""
         return self.config.options.get("api_key")
 
+    def memory_sample(self) -> dict | None:
+        """Memory attributed to the managed model processes, when available."""
+        runtime = getattr(self, "_runtime", None) or getattr(self, "_docker", None)
+        name = getattr(self, "_container_name", None)
+        if runtime is not None and name:
+            result = runtime.memory_sample(name)
+            memory_type = str(self.config.options.get("memory_type", "")).lower()
+            if result and memory_type in {"unified", "separate"}:
+                result["type"] = memory_type.title()
+            return result
+        process = getattr(self, "_process", None)
+        if process is not None and process.poll() is None:
+            from infrastructure.providers.native_memory import process_tree_memory
+
+            return process_tree_memory(process.pid)
+        return None
+
     def vision_compatibility(self, model: str) -> tuple[bool, str]:
         """Discover whether ``model`` accepts OpenAI-style image content.
 

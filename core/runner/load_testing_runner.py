@@ -16,6 +16,7 @@ from urllib.parse import unquote, urlparse
 import httpx
 
 from core.runner.harness_runner import _resources, metric_provider_options
+from core.runner.memory_sampler import MemorySampler
 from infrastructure.providers.base import Provider, ProviderError
 from infrastructure.storage.schemas import LoadTestingConfig, LoadTestingModeConfig, LoadTestingResult
 
@@ -65,7 +66,9 @@ def run_load_testing_test(
         extra_conf["provider_options"] = safe_options
     result_kwargs = {
         "model": model,
-        "provider": provider.config.name,
+        # The provider column identifies the implementation, not a custom
+        # provider instance/experiment name.
+        "provider": provider.config.type,
         "concurrent_users": concurrent_users,
         "mode": mode.name,
         "input": mode.input,
@@ -106,25 +109,23 @@ def run_load_testing_test(
         image_data_url = _load_image_data_url(mode.image)
 
     start_gate = threading.Event()
-    started = time.monotonic()
-    with ThreadPoolExecutor(max_workers=concurrent_users) as executor:
-        futures = [
-            executor.submit(
-                _stream_request,
-                provider,
-                endpoint,
-                model,
-                config,
-                input_text,
-                image_data_url,
-                start_gate,
-                generation,
-            )
-            for _ in range(total_requests)
-        ]
-        start_gate.set()
-        samples = [future.result() for future in as_completed(futures)]
-    elapsed = time.monotonic() - started
+    sampler = MemorySampler(provider)
+    sampler.start()
+    try:
+        started = time.monotonic()
+        with ThreadPoolExecutor(max_workers=concurrent_users) as executor:
+            futures = [
+                executor.submit(
+                    _stream_request, provider, endpoint, model, config, input_text,
+                    image_data_url, start_gate, generation,
+                )
+                for _ in range(total_requests)
+            ]
+            start_gate.set()
+            samples = [future.result() for future in as_completed(futures)]
+        elapsed = time.monotonic() - started
+    finally:
+        memory_metrics = sampler.stop()
 
     successful = [sample for sample in samples if sample["error"] is None]
     ttfts = [sample["ttft_seconds"] for sample in successful if sample["ttft_seconds"] is not None]
@@ -137,6 +138,7 @@ def run_load_testing_test(
     output_tokens = sum(sample["output_tokens"] for sample in successful)
     estimated_tokens = any(sample["tokens_estimated"] for sample in successful)
     metrics = {
+        **memory_metrics,
         "requests": total_requests,
         "successful_requests": len(successful),
         "failed_requests": total_requests - len(successful),

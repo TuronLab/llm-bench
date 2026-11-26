@@ -35,9 +35,10 @@ class MLXProvider(Provider):
 
     def _agent_request(self, method, path, **kwargs):
         try:
+            timeout = kwargs.pop("timeout", 10)
             response = httpx.request(method, self.agent_url + path,
                                      headers={"Authorization": f"Bearer {self.token}"},
-                                     timeout=10, **kwargs)
+                                     timeout=timeout, **kwargs)
             response.raise_for_status()
             return response.json()
         except httpx.HTTPStatusError as exc:
@@ -114,6 +115,14 @@ class MLXProvider(Provider):
 
     def list_models(self):
         return [ModelInfo(id=self.model, name=self.model)]
+
+    def memory_sample(self):
+        if not self.server_id:
+            return None
+        try:
+            return self._agent_request("GET", f"/servers/{self.server_id}/memory", timeout=2)
+        except ProviderError:
+            return None
 
     def logs(self, tail=200):
         if not self.server_id:

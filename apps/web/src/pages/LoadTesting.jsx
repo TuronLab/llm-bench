@@ -3,6 +3,7 @@ import { api } from "../api/client.js";
 
 const formatSeconds = (value) => value === null || value === undefined ? "-" : `${(value * 1000).toFixed(0)} ms`;
 const formatRate = (value) => value === null || value === undefined ? "-" : `${value.toFixed(2)} tok/s`;
+const formatMemory = (value) => value === null || value === undefined ? "N/A" : `${(value / 1024 ** 3).toFixed(2)} GiB`;
 const shorten = (value) => value && value.length > 15 ? `${value.slice(0, 5)}...${value.slice(-10)}` : (value || "Not available");
 const formatMetadata = (value, prefix = "") => {
   if (value === null || value === undefined || value === "") return "";
@@ -31,9 +32,11 @@ function MetricHelp() {
       <dt>Total output tok/s</dt><dd>Total output tokens per second across all requests at that concurrency level. It measures the effective serving capacity under load.</dd>
       <dt>Perceived tok/s</dt><dd>Average tokens per second perceived by the user for each individual response, measured from the first token to the last.</dd>
       <dt>Errors</dt><dd>Failed requests relative to the total, displayed as failed/total.</dd>
+      <dt>Memory avg / peak / p95 / delta</dt><dd>Memory attributed to the model server's processes: mean, maximum and p95 sampled during the test, and final minus initial usage. Docker uses summed process RSS; macOS uses process footprint.</dd>
+      <dt>GPU avg / peak / p95 / delta</dt><dd>GPU memory attributed to those processes when available. Shared-memory figures can overlap and must not be added.</dd>
       <dt>concurrent_users</dt><dd>Number of requests kept active simultaneously at that load level.</dd>
     </dl>
-    <p className="metric-note">(*) indicates that the token count was estimated because the provider did not report actual usage.</p>
+    <p className="metric-note">(*) indicates an estimated token count. Memory shows N/A when attribution is unavailable; sampling can miss short peaks.</p>
   </details>;
 }
 
@@ -41,6 +44,7 @@ export default function LoadTesting() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [sort, setSort] = useState({ key: "model", direction: "asc" });
+  const [expanded, setExpanded] = useState({});
 
   useEffect(() => {
     api.getLoadTestingResults().then(setData).catch((e) => setError(e.message));
@@ -64,6 +68,31 @@ export default function LoadTesting() {
     key,
     direction: current.key === key && current.direction === "asc" ? "desc" : "asc",
   }));
+  const toggleMemory = (level, group) => {
+    const isExpanded = !!expanded[level]?.[group];
+    setExpanded((current) => ({
+      ...current,
+      [level]: { ...current[level], [group]: !isExpanded },
+    }));
+    const prefix = group === "memory" ? "memory" : "gpu_memory";
+    if (isExpanded && ["peak", "p95", "delta"].some((metric) => sort.key === `${level}:${prefix}_${metric}_bytes`)) {
+      setSort({ key: `${level}:${prefix}_mean_bytes`, direction: "asc" });
+    }
+  };
+  const memoryColumns = (level) => [
+    { key: "memory_mean_bytes", label: "Memory avg", group: "memory" },
+    ...(expanded[level]?.memory ? [
+      { key: "memory_peak_bytes", label: "Memory peak" },
+      { key: "memory_p95_bytes", label: "Memory p95" },
+      { key: "memory_delta_bytes", label: "Memory delta" },
+    ] : []),
+    { key: "gpu_memory_mean_bytes", label: "GPU avg", group: "gpu" },
+    ...(expanded[level]?.gpu ? [
+      { key: "gpu_memory_peak_bytes", label: "GPU peak" },
+      { key: "gpu_memory_p95_bytes", label: "GPU p95" },
+      { key: "gpu_memory_delta_bytes", label: "GPU delta" },
+    ] : []),
+  ];
   const indicator = (key) => sort.key === key ? (sort.direction === "asc" ? "▲" : "▼") : "";
   const metricValue = (row, key) => {
     if (key === "model") return row.model;
@@ -100,8 +129,8 @@ export default function LoadTesting() {
       <div className="panel" style={{ overflowX: "auto" }}>
         <table className="load_testing-table">
           <thead>
-            <tr><th rowSpan="2" className="sortable-header" onClick={() => toggleSort("model")}>Model {indicator("model")}</th><th rowSpan="2">Provider</th><th rowSpan="2" className="sortable-header" onClick={() => toggleSort("mode")}>Mode {indicator("mode")}</th><th rowSpan="2">Status</th><th rowSpan="2">Metadata</th>{concurrentUsers.map((level) => <th key={level} colSpan="5" className="group-header">{level} concurrent users</th>)}</tr>
-            <tr>{concurrentUsers.flatMap((level) => [<th key={`${level}-ttft`} className="sortable-header metric-group-start" onClick={() => toggleSort(`${level}:ttft_p50_seconds`)}>TTFT p50 {indicator(`${level}:ttft_p50_seconds`)}</th>, <th key={`${level}-latency`} className="sortable-header" onClick={() => toggleSort(`${level}:latency_p95_seconds`)}>Latency p95 {indicator(`${level}:latency_p95_seconds`)}</th>, <th key={`${level}-perceived`} className="sortable-header" onClick={() => toggleSort(`${level}:perceived_tokens_per_second_mean`)}>Perceived tok/s {indicator(`${level}:perceived_tokens_per_second_mean`)}</th>, <th key={`${level}-rate`} className="sortable-header" onClick={() => toggleSort(`${level}:output_tokens_per_second`)}>Total output tok/s {indicator(`${level}:output_tokens_per_second`)}</th>, <th key={`${level}-errors`} className="sortable-header" onClick={() => toggleSort(`${level}:error_rate`)}>Errors {indicator(`${level}:error_rate`)}</th>])}</tr>
+            <tr><th rowSpan="2" className="sortable-header" onClick={() => toggleSort("model")}>Model {indicator("model")}</th><th rowSpan="2">Provider</th><th rowSpan="2" className="sortable-header" onClick={() => toggleSort("mode")}>Mode {indicator("mode")}</th><th rowSpan="2">Status</th><th rowSpan="2">Metadata</th>{concurrentUsers.map((level) => <th key={level} colSpan={5 + memoryColumns(level).length} className="group-header">{level} concurrent users</th>)}</tr>
+            <tr>{concurrentUsers.flatMap((level) => [<th key={`${level}-ttft`} className="sortable-header metric-group-start" onClick={() => toggleSort(`${level}:ttft_p50_seconds`)}>TTFT p50 {indicator(`${level}:ttft_p50_seconds`)}</th>, <th key={`${level}-latency`} className="sortable-header" onClick={() => toggleSort(`${level}:latency_p95_seconds`)}>Latency p95 {indicator(`${level}:latency_p95_seconds`)}</th>, <th key={`${level}-perceived`} className="sortable-header" onClick={() => toggleSort(`${level}:perceived_tokens_per_second_mean`)}>Perceived tok/s {indicator(`${level}:perceived_tokens_per_second_mean`)}</th>, <th key={`${level}-rate`} className="sortable-header" onClick={() => toggleSort(`${level}:output_tokens_per_second`)}>Total output tok/s {indicator(`${level}:output_tokens_per_second`)}</th>, ...memoryColumns(level).map(({ key, label, group }) => <th key={`${level}-${key}`} className="sortable-header" onClick={() => toggleSort(`${level}:${key}`)}><span className="memory-header"><span className="memory-label">{label.split(" ").map((word, index) => <span key={word}>{word}{index === 1 && <> {indicator(`${level}:${key}`)}</>}</span>)}</span>{group && <button type="button" className="metric-expander" aria-expanded={!!expanded[level]?.[group]} aria-label={`${expanded[level]?.[group] ? "Hide" : "Show"} ${group === "gpu" ? "GPU" : "memory"} details for ${level} concurrent users`} title={`${expanded[level]?.[group] ? "Hide" : "Show"} details`} onClick={(event) => { event.stopPropagation(); toggleMemory(level, group); }}>{expanded[level]?.[group] ? "−" : "+"}</button>}</span></th>), <th key={`${level}-errors`} className="sortable-header" onClick={() => toggleSort(`${level}:error_rate`)}>Errors {indicator(`${level}:error_rate`)}</th>])}</tr>
           </thead>
           <tbody>
             {groupedRows.map((row) => {
@@ -119,6 +148,7 @@ export default function LoadTesting() {
                     <td key={`${level}-latency`}>{result?.status === "Incompatible" ? "Incompatible" : formatSeconds(metrics?.latency_p95_seconds)}</td>,
                     <td key={`${level}-perceived`}>{result?.status === "Incompatible" ? "Incompatible" : <>{formatRate(metrics?.perceived_tokens_per_second_mean)}{metrics?.tokens_estimated ? "*" : ""}</>}</td>,
                     <td key={`${level}-rate`}>{result?.status === "Incompatible" ? "Incompatible" : <>{formatRate(metrics?.output_tokens_per_second)}{metrics?.tokens_estimated ? "*" : ""}</>}</td>,
+                    ...memoryColumns(level).map(({ key }) => <td key={`${level}-${key}`} title={metrics?.memory_source || ""}>{result ? formatMemory(metrics?.[key]) : "-"}</td>),
                     <td key={`${level}-errors`}>{result?.status === "Incompatible" ? "Incompatible" : metrics ? `${metrics.failed_requests}/${metrics.requests}` : "-"}</td>,
                   ];
                 })}

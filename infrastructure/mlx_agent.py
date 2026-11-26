@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hmac
 import http.client
 import importlib.metadata
@@ -18,6 +19,35 @@ import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
+
+
+class _RUsageV0(ctypes.Structure):
+    _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [
+        (name, ctypes.c_uint64) for name in (
+            "user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups", "pageins", "wired_size",
+            "resident_size", "phys_footprint", "proc_start_abstime", "proc_exit_abstime",
+        )
+    ]
+
+
+def process_group_footprint(pid):
+    """Return macOS physical footprint charged to the server's process group."""
+    try:
+        output = subprocess.check_output(["/bin/ps", "-axo", "pid=,pgid="], text=True, timeout=2)
+        pids = [int(fields[0]) for line in output.splitlines()
+                if len(fields := line.split()) == 2 and int(fields[1]) == pid]
+        if pid not in pids:
+            return None
+        libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+        total = 0
+        for member in pids:
+            usage = _RUsageV0()
+            if libproc.proc_pid_rusage(member, 0, ctypes.byref(usage)) != 0:
+                return None
+            total += usage.phys_footprint
+        return total
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
 
 
 def host_resources():
@@ -60,7 +90,11 @@ class ServerManager:
         args += ["--host", "127.0.0.1", "--port", str(port), *extra]
         log = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
         try:
-            process = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            env = os.environ.copy()
+            if env.get("BENCHLAB_MLX_MODELS_DIR"):
+                env["HF_HUB_CACHE"] = os.path.abspath(os.path.expanduser(env["BENCHLAB_MLX_MODELS_DIR"]))
+            process = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT,
+                                       start_new_session=True, env=env)
         except OSError:
             log.close()
             raise
@@ -144,6 +178,15 @@ def handler_for(manager, token):
             if not self.authorized():
                 return
             path = urlsplit(self.path).path.split("/")
+            if len(path) == 4 and path[1] == "servers" and path[3] == "memory":
+                entry = manager.get(path[2])
+                if entry is None or entry["process"].poll() is not None:
+                    self.reply(404, {"error": "Unknown server"})
+                    return
+                footprint = process_group_footprint(entry["process"].pid)
+                self.reply(200, {"memory_bytes": footprint, "gpu_bytes": None,
+                                 "type": "Unified", "source": "macos_process_footprint"})
+                return
             if len(path) == 3 and path[1] == "servers":
                 entry = manager.get(path[2])
                 if entry is None:

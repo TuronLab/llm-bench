@@ -80,6 +80,8 @@ need (vllm-mlx also installs a compatible mlx-lm):
 uv venv .mlx-venv --python 3.12
 uv pip install --python .mlx-venv/bin/python vllm-mlx  # or mlx-lm alone
 export BENCHLAB_MLX_AGENT_TOKEN="$(openssl rand -hex 32)"
+# Optional: choose the host directory for downloaded Hugging Face models.
+export BENCHLAB_MLX_MODELS_DIR="$PWD/models/mlx-cache"
 PATH="$PWD/.mlx-venv/bin:$PATH" .mlx-venv/bin/python -m infrastructure.mlx_agent
 ```
 
@@ -100,6 +102,8 @@ from a native backend; override it with `options.agent_url` if needed. Optional
 known vision-capable vllm-mlx models when the server does not advertise image
 support; mlx-lm should be used for text models. See
 [`mlx.yaml`](../experiments/examples/mlx.yaml).
+`BENCHLAB_MLX_MODELS_DIR` sets `HF_HUB_CACHE` for managed servers; without it,
+the usual Hugging Face cache settings apply. Local model paths are unchanged.
 
 The agent listens on the host network and requires the shared token; use it only
 on a trusted network. Traffic is HTTP, and passes through the agent, adding some
@@ -288,6 +292,19 @@ completion-token usage in streaming responses use a word-count estimate for
 output throughput, marked with an asterisk in the UI. This feature requires an
 OpenAI-compatible `/v1/chat/completions` streaming endpoint; the local
 Hugging Face provider is not supported.
+
+Memory is sampled at 250 ms intervals for managed model processes only. On
+macOS MLX, `Memory` is the process group's physical footprint (including
+compressed memory); for Docker, it is summed process RSS and may count shared
+pages more than once. Native FreeToken uses summed process-tree RSS. `GPU` is
+per-process NVIDIA memory when available. On
+shared memory, GPU and process memory may overlap; do not add them. Externally
+managed servers and unavailable counters display `N/A`. Peaks between samples
+may be missed, and measurement can add overhead. Docker memory topology is
+shown as `Unknown` when it cannot be established.
+Set `options.memory_type: unified` or `separate` on a managed Docker provider
+to record its host topology explicitly. A container may include server helpers
+or multiple loaded models, so its process totals are not always model-exclusive.
 
 `Aggregate tok/s` is the total serving capacity across the concurrent request
 batch. `Decode tok/s` is the mean generation speed of an

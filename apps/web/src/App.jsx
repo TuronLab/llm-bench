@@ -14,8 +14,8 @@ export default function App() {
       <header className="topbar">
         <div className="brand">LLM Benchmarking Framework</div>
         <nav>
-          <NavLink to="/" end>Dashboard</NavLink>
           <NavLink to="/load_testing">Load testing</NavLink>
+          <NavLink to="/benchmarks">Benchmarks</NavLink>
           <NavLink to="/experiments">Experiments</NavLink>
           <NavLink to="/experiments/new">New Experiment</NavLink>
           <NavLink to="/monitoring">Live Monitoring</NavLink>
@@ -23,7 +23,8 @@ export default function App() {
       </header>
       <main className="content">
         <Routes>
-          <Route path="/" element={<Dashboard />} />
+          <Route path="/" element={<Navigate to="/load_testing" replace />} />
+          <Route path="/benchmarks" element={<Dashboard />} />
           <Route path="/results/:model/:benchmark" element={<ResultDetail />} />
           <Route path="/model/:model" element={<ModelResults />} />
           <Route path="/experiments" element={<ExperimentsList />} />
