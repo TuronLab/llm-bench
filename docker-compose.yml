@@ -36,6 +36,7 @@ services:
       BENCHLAB_SQLITE_PATH: ${BENCHLAB_SQLITE_PATH:-/app/results/benchlab.db}
       BENCHLAB_CORS_ORIGINS: "*"
       BENCHLAB_LOG_LEVEL: INFO
+      BENCHLAB_MLX_AGENT_TOKEN: ${BENCHLAB_MLX_AGENT_TOKEN:-}
     volumes:
       # Persistent, host-visible data -- the only things that survive
       # outside of Docker.

@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 .venv/
+.mlx-venv/
 *.egg-info/
 models
 

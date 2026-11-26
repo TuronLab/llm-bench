@@ -1,0 +1,237 @@
+"""Native macOS process manager and streaming proxy for MLX servers."""
+
+from __future__ import annotations
+
+import argparse
+import hmac
+import http.client
+import importlib.metadata
+import json
+import os
+import platform
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+import threading
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+
+def host_resources():
+    def sysctl(name):
+        try:
+            return subprocess.check_output(["/usr/sbin/sysctl", "-n", name], text=True, timeout=5).strip()
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    memory = sysctl("hw.memsize")
+    cpu = sysctl("machdep.cpu.brand_string") or platform.processor()
+    return {"cpu": cpu, "cpu_count": os.cpu_count(),
+            "ram_gb": round(int(memory) / 1024**3, 2) if memory and memory.isdigit() else None,
+            "gpu": None}
+
+
+class ServerManager:
+    def __init__(self):
+        self.servers = {}
+        self.lock = threading.Lock()
+
+    def start(self, data):
+        runtime, model, extra = data.get("runtime"), data.get("model"), data.get("extra_args", [])
+        if runtime not in ("mlx_lm", "vllm_mlx") or not isinstance(model, str) or not model.strip():
+            raise ValueError("A supported runtime and a non-empty model are required")
+        if not isinstance(extra, list) or not all(isinstance(arg, str) for arg in extra):
+            raise ValueError("extra_args must be a list of strings")
+        reserved = {"--host", "--port", "--model", "--served-model-name"}
+        if any(arg.split("=", 1)[0] in reserved for arg in extra):
+            raise ValueError("extra_args cannot override the model, host, port, or served name")
+        executable = "mlx_lm.server" if runtime == "mlx_lm" else "vllm-mlx"
+        command = shutil.which(executable)
+        if not command:
+            raise ValueError(f"{executable} not found; install the runtime in the agent environment")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        args = ([command, "--model", model] if runtime == "mlx_lm" else
+                [command, "serve", model, "--served-model-name", model])
+        args += ["--host", "127.0.0.1", "--port", str(port), *extra]
+        log = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+        try:
+            process = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError:
+            log.close()
+            raise
+        server_id = uuid.uuid4().hex
+        with self.lock:
+            self.servers[server_id] = {"process": process, "port": port, "log": log}
+        try:
+            version = importlib.metadata.version("mlx-lm" if runtime == "mlx_lm" else "vllm-mlx")
+        except importlib.metadata.PackageNotFoundError:
+            version = None
+        return {"id": server_id, "resources": host_resources(), "runtime_version": version}
+
+    def get(self, server_id):
+        with self.lock:
+            return self.servers.get(server_id)
+
+    def stop(self, server_id):
+        with self.lock:
+            entry = self.servers.pop(server_id, None)
+        if entry is None:
+            return
+        process = entry["process"]
+        if process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+        entry["log"].close()
+
+    def close(self):
+        for server_id in list(self.servers):
+            self.stop(server_id)
+
+
+def handler_for(manager, token):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def reply(self, status, data):
+            body = json.dumps(data).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def authorized(self):
+            supplied = self.headers.get("Authorization", "")
+            if not hmac.compare_digest(supplied, f"Bearer {token}"):
+                self.reply(401, {"error": "Unauthorized"})
+                return False
+            return True
+
+        def do_POST(self):
+            if not self.authorized():
+                return
+            if self.path == "/servers":
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 65536:
+                        raise ValueError("Invalid request length")
+                    data = json.loads(self.rfile.read(length))
+                    if not isinstance(data, dict):
+                        raise ValueError("Expected a JSON object")
+                    self.reply(201, manager.start(data))
+                except (ValueError, OSError) as exc:
+                    self.reply(400, {"error": str(exc)})
+                return
+            self.proxy()
+
+        def do_GET(self):
+            if not self.authorized():
+                return
+            path = urlsplit(self.path).path.split("/")
+            if len(path) == 3 and path[1] == "servers":
+                entry = manager.get(path[2])
+                if entry is None:
+                    self.reply(404, {"error": "Unknown server"})
+                    return
+                process, log = entry["process"], entry["log"]
+                size = os.fstat(log.fileno()).st_size
+                output = os.pread(log.fileno(), 16384, max(0, size - 16384)).decode("utf-8", "replace")
+                self.reply(200, {
+                    "running": process.poll() is None, "returncode": process.poll(), "logs": output,
+                })
+                return
+            self.proxy()
+
+        def do_DELETE(self):
+            if not self.authorized():
+                return
+            path = urlsplit(self.path).path.split("/")
+            if len(path) != 3 or path[1] != "servers":
+                self.reply(404, {"error": "Unknown route"})
+                return
+            manager.stop(path[2])
+            self.reply(200, {"stopped": True})
+
+        def proxy(self):
+            parts = self.path.split("/", 4)
+            if len(parts) < 4 or parts[1] != "servers" or parts[3] != "v1":
+                self.reply(404, {"error": "Unknown route"})
+                return
+            entry = manager.get(parts[2])
+            if entry is None or entry["process"].poll() is not None:
+                self.reply(502, {"error": "Server is not running"})
+                return
+            target = "/v1" + ("/" + parts[4] if len(parts) == 5 else "")
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length) if length else None
+            headers = {key: value for key, value in self.headers.items()
+                       if key.lower() not in {"authorization", "host", "connection", "transfer-encoding"}}
+            conn = http.client.HTTPConnection("127.0.0.1", entry["port"], timeout=3600)
+            response_started = False
+            try:
+                conn.request(self.command, target, body, headers)
+                response = conn.getresponse()
+                self.send_response(response.status)
+                response_started = True
+                for key, value in response.getheaders():
+                    if key.lower() not in {"connection", "transfer-encoding", "keep-alive"}:
+                        self.send_header(key, value)
+                self.end_headers()
+                while chunk := response.read1(65536):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (OSError, http.client.HTTPException):
+                if response_started:
+                    self.close_connection = True
+                else:
+                    self.reply(502, {"error": "Model server is not ready"})
+            finally:
+                conn.close()
+
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run the native MLX agent")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8877)
+    args = parser.parse_args()
+    token = os.environ.get("BENCHLAB_MLX_AGENT_TOKEN", "")
+    if not token:
+        parser.error("Set BENCHLAB_MLX_AGENT_TOKEN to a shared secret")
+    if platform.system() != "Darwin" or platform.machine() not in {"arm64", "aarch64"}:
+        parser.error("The MLX agent requires macOS on Apple Silicon")
+    manager = ServerManager()
+    server = ThreadingHTTPServer((args.host, args.port), handler_for(manager, token))
+    def terminate(*_):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, terminate)
+    print(f"MLX agent listening on {args.host}:{args.port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        manager.close()
+
+
+if __name__ == "__main__":
+    main()

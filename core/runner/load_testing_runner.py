@@ -48,13 +48,15 @@ def run_load_testing_test(
     options = provider.config.options
     device = options.get("device")
     if device is None:
-        resources = _resources()
+        resources = getattr(provider, "resource_info", None) or _resources()
         device = resources.get("gpu") or resources.get("cpu") or "unknown"
     extra_conf = {
         "mode": mode.name,
         "input": mode.input,
         "input_repetitions": mode.input_repetitions,
     }
+    if getattr(provider, "runtime_version", None):
+        extra_conf["runtime_version"] = provider.runtime_version
     if mode.image:
         extra_conf["image"] = mode.image
     if configured_generation:
@@ -88,7 +90,7 @@ def run_load_testing_test(
                 if value not in {0, 1, 128, 120}
             },
             "extra_conf": extra_conf,
-            "resources": _resources(),
+            "resources": getattr(provider, "resource_info", None) or _resources(),
         },
     }
     image_data_url = None

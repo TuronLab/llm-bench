@@ -70,6 +70,45 @@ After editing the YAML, rebuild the backend with `docker compose up -d --build
 backend frontend` and run the experiment with `docker compose run --rm cli
 experiment run <experiment.yaml>`.
 
+### MLX on Apple Silicon
+
+The native agent launches and stops `mlx-lm` or `vllm-mlx` for each model. On an
+Apple Silicon Mac, create a separate environment and install the runtimes you
+need (vllm-mlx also installs a compatible mlx-lm):
+
+```bash
+uv venv .mlx-venv --python 3.12
+uv pip install --python .mlx-venv/bin/python vllm-mlx  # or mlx-lm alone
+export BENCHLAB_MLX_AGENT_TOKEN="$(openssl rand -hex 32)"
+PATH="$PWD/.mlx-venv/bin:$PATH" .mlx-venv/bin/python -m infrastructure.mlx_agent
+```
+
+Keep the agent running. In another terminal, export the same token, then start
+or recreate the backend and run an experiment:
+
+```bash
+export BENCHLAB_MLX_AGENT_TOKEN='<same token>'
+docker compose up -d --build backend frontend
+docker compose run --rm cli experiment run experiments/examples/mlx.yaml
+```
+
+Use `type: mlx_lm` or `type: vllm_mlx` with MLX-format Hugging Face IDs or
+absolute paths on the Mac. The default agent address is
+`http://host.docker.internal:8877` from Docker Desktop and `http://127.0.0.1:8877`
+from a native backend; override it with `options.agent_url` if needed. Optional
+`options.extra_args` are passed to the chosen server. Set `vision_models` for
+known vision-capable vllm-mlx models when the server does not advertise image
+support; mlx-lm should be used for text models. See
+[`mlx.yaml`](../experiments/examples/mlx.yaml).
+
+The agent listens on the host network and requires the shared token; use it only
+on a trusted network. Traffic is HTTP, and passes through the agent, adding some
+overhead to latency measurements. Models are warmed up before measurement. The
+agent must remain running throughout an experiment. Press Ctrl+C to stop it and
+its managed servers. If the backend stops unexpectedly, stop the agent to clean
+up any remaining servers. GPU and KV-cache details are not necessarily exposed by
+these servers; unavailable metrics must not be interpreted as zero.
+
 ### Ollama
 
 With `manage: true` (the default), the framework creates an Ollama container. `pull_models` lists the tags to pull after it is ready, and `models_volume` can preserve downloads between runs. With `manage: false`, it connects to `host` and `port` instead and never starts or stops Ollama. See [`ollama.yaml`](https://github.com/TuronLab/llm-bench/blob/main/infrastructure/configs/providers/ollama.yaml).

@@ -14,12 +14,15 @@ from infrastructure.providers.base import Provider, ProviderConfig
 from infrastructure.providers.freetoken_provider import FreeTokenProvider
 from infrastructure.providers.huggingface_provider import HuggingFaceProvider
 from infrastructure.providers.llamacpp_provider import LlamaCppProvider
+from infrastructure.providers.mlx_provider import MLXProvider
 from infrastructure.providers.ollama_provider import OllamaProvider
 from infrastructure.providers.openai_compatible_provider import OpenAICompatibleProvider
 from infrastructure.providers.vllm_provider import VLLMProvider
 
 _REGISTRY: dict[str, type[Provider]] = {
     "freetoken": FreeTokenProvider,
+    "mlx_lm": MLXProvider,
+    "vllm_mlx": MLXProvider,
     "vllm": VLLMProvider,
     "ollama": OllamaProvider,
     "llamacpp": LlamaCppProvider,

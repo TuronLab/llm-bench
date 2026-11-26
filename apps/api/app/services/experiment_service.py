@@ -71,13 +71,15 @@ logger = logging.getLogger("benchlab.services.experiments")
 # these, the framework must cycle the provider per model. Providers not in
 # this set (ollama, openai_compatible) are assumed capable of serving
 # whichever model each request asks for from a single running instance.
-SINGLE_MODEL_PROVIDER_TYPES = {"freetoken", "vllm", "llamacpp"}
+SINGLE_MODEL_PROVIDER_TYPES = {"freetoken", "vllm", "llamacpp", "mlx_lm", "vllm_mlx"}
 
 # Maps a provider type to the option key that carries "which model to serve"
 # for single-model providers, so the service knows which key to override
 # per model in the loop below.
 _MODEL_OPTION_KEY = {
     "freetoken": "model",
+    "mlx_lm": "model",
+    "vllm_mlx": "model",
     "vllm": "model",
     "llamacpp": "model_path",
 }

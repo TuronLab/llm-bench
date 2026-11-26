@@ -17,6 +17,12 @@ router = APIRouter(prefix="/providers", tags=["providers"])
 # ("Depending on the selected provider, dynamically request the appropriate
 # configuration").
 PROVIDER_CONFIG_SCHEMAS: dict[str, list[dict]] = {
+    "mlx_lm": [
+        {"key": "agent_url", "label": "MLX agent URL", "type": "string"},
+    ],
+    "vllm_mlx": [
+        {"key": "agent_url", "label": "MLX agent URL", "type": "string"},
+    ],
     "freetoken": [
         {"key": "model", "label": "Model", "type": "string", "required": True},
         {"key": "manage", "label": "Launch FreeToken", "type": "boolean", "default": True},
@@ -91,7 +97,7 @@ def list_models(provider_type: str, request: Request, name: str = "probe"):
     ...) are passed as query parameters and forwarded verbatim into the
     provider's options.
     """
-    if provider_type in ("freetoken", "vllm", "llamacpp"):
+    if provider_type in ("freetoken", "vllm", "llamacpp", "mlx_lm", "vllm_mlx"):
         raise HTTPException(
             status_code=400,
             detail=(

@@ -174,9 +174,12 @@ def run_benchmark(
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
     start = time.monotonic()
+    env = os.environ.copy()
+    if provider.api_key():
+        env["OPENAI_API_KEY"] = provider.api_key()
     with open(log_path, "w", encoding="utf-8") as log_file:
         process = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=env
         )
         assert process.stdout is not None
         for line in process.stdout:
@@ -211,8 +214,10 @@ def run_benchmark(
         },
         metadata={"common": {k: v for k, v in (extra_args or {}).items() if k in {"temperature", "top_p", "top_k", "p", "k"}},
                   "extra_conf": {"provider_options": metric_provider_options(provider.config.options),
+                                 **({"runtime_version": provider.runtime_version}
+                                    if getattr(provider, "runtime_version", None) else {}),
                                  **{k: v for k, v in (extra_args or {}).items() if k not in {"temperature", "top_p", "top_k", "p", "k"}}},
-                  "resources": _resources()},
+                  "resources": getattr(provider, "resource_info", None) or _resources()},
     )
     return BenchmarkResult(metadata=metadata, metrics=metrics, raw=raw_output)
 

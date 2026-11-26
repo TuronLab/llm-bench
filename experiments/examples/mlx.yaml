@@ -1,0 +1,16 @@
+name: mlx-smoke
+providers:
+  - type: mlx_lm  # or vllm_mlx
+    # options:
+    #   extra_args: ["--kv-bits", "4"]
+    #   vision_models: [mlx-community/your-vision-model]  # vllm_mlx
+models:
+  - mlx-community/SmolLM-135M-Instruct-4bit
+benchmarks: []
+load_testing:
+  concurrent_users: [1, 2]
+  modes:
+    - name: load
+      input: "Explain what an LLM is in a short paragraph."
+  max_output_tokens: 64
+  requests_per_user: 1
