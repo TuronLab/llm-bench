@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+from pathlib import Path
 from typing import Any, Optional
 
 logger = logging.getLogger("benchlab.providers.docker")
@@ -38,6 +40,7 @@ except ImportError:  # pragma: no cover - docker SDK is an optional runtime dep
     APIError = ImageNotFound = NotFound = Exception
 
 DEFAULT_NETWORK = os.environ.get("BENCHLAB_DOCKER_NETWORK", "benchlab-network")
+_build_lock = threading.Lock()
 
 
 class DockerRuntimeError(RuntimeError):
@@ -60,6 +63,25 @@ class DockerContainerRuntime:
                 "containers. Install it with `pip install docker`."
             )
         self._client = docker.from_env()
+
+    def ensure_image_built(self, image: str, dockerfile: Path) -> None:
+        """Build a bundled provider image once, using the local Docker daemon."""
+        with _build_lock:
+            try:
+                self._client.images.get(image)
+                return
+            except ImageNotFound:
+                pass
+            logger.info("Building provider image %s from %s", image, dockerfile)
+            try:
+                _, output = self._client.images.build(
+                    path=str(dockerfile.parent), dockerfile=dockerfile.name, tag=image, rm=True
+                )
+                for event in output:
+                    if event.get("stream", "").strip():
+                        logger.info("%s", event["stream"].strip())
+            except Exception as exc:
+                raise DockerRuntimeError(f"Failed to build provider image '{image}': {exc}") from exc
 
     def run(
         self,

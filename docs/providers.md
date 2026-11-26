@@ -47,12 +47,28 @@ Remove `limit` for a final score. Use a small `limit` only for a smoke test, and
 
 ### FreeToken
 
-FreeToken runs locally with `ft serve` and exposes an OpenAI-compatible API. The
-provider starts one server per model; it requires FreeToken, its supported Linux
-and NVIDIA environment, and CUDA tooling on the host that runs the backend.
-Install it with `uv pip install "freetoken[accel]"`, then configure `model`,
-`gpu`, and optional `max_running_requests`. Set `manage: false` to use an
-already-running server. See [`freetoken.yaml`](../infrastructure/configs/providers/freetoken.yaml).
+On Linux x86_64 with an NVIDIA GPU, driver r580+ and NVIDIA Container Toolkit,
+the backend builds the FreeToken image on first use and starts one container per
+model. Downloaded Hugging Face models are kept in a Docker volume. Set
+`host_models_dir` to use a host cache, or provide an absolute host path in
+`models` for local checkpoints. Set `manage: false` and `host` to use an
+existing server, or `runtime: native` to run an installed `ft` process where
+the backend runs. See [`freetoken.yaml`](../infrastructure/configs/providers/freetoken.yaml).
+
+```yaml
+providers:
+  - type: freetoken
+    options:
+      gpu: "0"
+models:
+  - Qwen/Qwen3.5-35B-A3B
+  - Qwen/Qwen3-VL-8B-Instruct
+benchmarks: [gsm8k]
+```
+
+After editing the YAML, rebuild the backend with `docker compose up -d --build
+backend frontend` and run the experiment with `docker compose run --rm cli
+experiment run <experiment.yaml>`.
 
 ### Ollama
 

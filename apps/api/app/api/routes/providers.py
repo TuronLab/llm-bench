@@ -20,10 +20,14 @@ PROVIDER_CONFIG_SCHEMAS: dict[str, list[dict]] = {
     "freetoken": [
         {"key": "model", "label": "Model", "type": "string", "required": True},
         {"key": "manage", "label": "Launch FreeToken", "type": "boolean", "default": True},
+        {"key": "runtime", "label": "Runtime (docker or native)", "type": "string", "default": "docker"},
+        {"key": "image", "label": "Docker image", "type": "string", "default": "benchlab-freetoken:0.2.3"},
         {"key": "host", "label": "Host", "type": "string", "default": "127.0.0.1"},
         {"key": "port", "label": "Port", "type": "integer", "default": 1919},
+        {"key": "api_key", "label": "API Key", "type": "secret"},
         {"key": "gpu", "label": "GPU", "type": "string", "default": "0"},
         {"key": "max_running_requests", "label": "Max Running Requests", "type": "integer", "default": 4},
+        {"key": "host_models_dir", "label": "Host Hugging Face cache", "type": "string"},
     ],
     "vllm": [
         {"key": "model", "label": "Model", "type": "string", "required": True},

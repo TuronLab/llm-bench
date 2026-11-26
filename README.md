@@ -123,7 +123,9 @@ docker compose up -d backend
 docker compose run --rm cli experiment run experiments/examples/quickstart.yaml
 ```
 
-Managed vLLM, Ollama, and llama.cpp providers require Docker. Hugging Face runs
+Managed FreeToken, vLLM, Ollama, and llama.cpp providers require Docker. FreeToken
+also requires Linux x86_64 and an NVIDIA GPU with the NVIDIA Container Toolkit;
+its image is built automatically on first use. Hugging Face runs
 locally through Transformers and does not start a provider container. For a fully
 external setup, use `openai_compatible` or Ollama with `manage: false`.
 

@@ -333,7 +333,9 @@ def _run_experiment(experiment_id: str) -> None:
     for provider_spec in definition.providers:
         provider_name = provider_spec.name or provider_spec.type
         provider_type = provider_spec.type
-        if provider_type in SINGLE_MODEL_PROVIDER_TYPES:
+        if provider_type in SINGLE_MODEL_PROVIDER_TYPES and not (
+            provider_type == "freetoken" and provider_spec.options.get("manage") is False
+        ):
             _run_single_model_provider_experiment(
                 experiment_id, record, definition, provider_name, provider_type, provider_spec
             )
@@ -354,9 +356,10 @@ def _run_shared_provider_experiment(
     provider_spec,
 ) -> None:
     """One provider instance, started once, serving every model in the experiment."""
-    provider_config = _build_provider_config(
-        definition, provider_name, provider_type, provider_spec.options, provider_spec
-    )
+    options = dict(provider_spec.options)
+    if provider_type == "freetoken" and definition.models:
+        options.setdefault("model", definition.models[0])
+    provider_config = _build_provider_config(definition, provider_name, provider_type, options, provider_spec)
 
     try:
         provider = create_provider(provider_config)
@@ -410,7 +413,10 @@ def _run_single_model_provider_experiment(
             logger.info("Experiment %s cancelled; stopping model loop", experiment_id)
             return
 
-        model_jobs = [j for j in record.jobs if j.model == model and j.status == JobStatus.PENDING]
+        model_jobs = [
+            j for j in record.jobs
+            if j.model == model and j.provider_name == provider_name and j.status == JobStatus.PENDING
+        ]
         if not model_jobs:
             continue
 
@@ -438,7 +444,7 @@ def _run_single_model_provider_experiment(
                 experiment_id,
                 exc,
             )
-            _fail_jobs_for_models(record, [model], str(exc))
+            _fail_jobs_for_models(record, [model], str(exc), provider_name=provider_name)
             continue  # <-- the key behavior: move on to the next model
 
         scheduler = _new_scheduler(experiment_id, definition)
@@ -463,7 +469,7 @@ def _run_single_model_provider_experiment(
                 model,
                 experiment_id,
             )
-            _fail_jobs_for_models(record, [model], str(exc), only_pending=True)
+            _fail_jobs_for_models(record, [model], str(exc), only_pending=True, provider_name=provider_name)
         finally:
             _stop_provider_if_needed(provider, provider_config)
 
@@ -504,14 +510,21 @@ def _stop_provider_if_needed(provider: Provider, provider_config: ProviderConfig
 
 def _start_provider(provider: Provider) -> None:
     logger.info("Starting provider '%s'", provider.config.name)
-    provider.start()
-    logger.info("Provider '%s' started; waiting for readiness", provider.config.name)
-    provider.wait_until_ready()
-    logger.info("Provider '%s' is ready", provider.config.name)
-    pull_configured_models = getattr(provider, "pull_configured_models", None)
-    if callable(pull_configured_models):
-        logger.info("Ensuring configured provider models are available")
-        pull_configured_models()
+    try:
+        provider.start()
+        logger.info("Provider '%s' started; waiting for readiness", provider.config.name)
+        provider.wait_until_ready()
+        logger.info("Provider '%s' is ready", provider.config.name)
+        pull_configured_models = getattr(provider, "pull_configured_models", None)
+        if callable(pull_configured_models):
+            logger.info("Ensuring configured provider models are available")
+            pull_configured_models()
+    except Exception:
+        try:
+            provider.stop()
+        except Exception:  # noqa: BLE001 - preserve the original startup failure
+            logger.exception("Error cleaning up provider '%s' after startup failure", provider.config.name)
+        raise
 
 
 def _make_job_runner(provider: Provider, job: JobRecord, definition: ExperimentDefinition):
