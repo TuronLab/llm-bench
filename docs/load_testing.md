@@ -19,7 +19,6 @@ load_testing:
       input: "file://./experiments/inputs/load-testing-load-prompt.md"
     - name: long-context
       input: "file://./experiments/inputs/load-testing-long-context-prompt.md"
-      input_repetitions: 64
       max_output_tokens: 4096
     - name: vision
       input: "file://./experiments/inputs/load-testing-vision-prompt.md"
@@ -38,22 +37,23 @@ generation:
 ```
 
 Each mode's `input` can be literal text or a UTF-8 `.txt`/`.md` `file://` URI.
-`input_repetitions` constructs a deterministic long context without storing a
-large duplicate file. A mode can override `max_output_tokens`.
+`input_repetitions` can repeat a prompt to extend the context. The bundled
+long-context prompt is already large and does not need repetition. A mode can
+override `max_output_tokens`.
 
 The bundled prompts in `experiments/inputs/` provide three starting points:
 
 | Mode | Prompt file | Approximate tokens per request |
 | --- | --- | --- |
 | `load` | `load-testing-load-prompt.md` | About 300–400 input tokens; up to 128 output tokens in this example. |
-| `long-context` | `load-testing-long-context-prompt.md` | About 20,000–28,000 input tokens with 64 repetitions, including segment headings. It asks for roughly 2,500–3,000 words (about 3,000–4,000 output tokens); the example caps output at 4,096 tokens. |
+| `long-context` | `load-testing-long-context-prompt.md` | About 25,000–40,000 input tokens from a roughly 21,000-word synthetic casebook. It asks for roughly 2,500–3,000 words (about 3,000–4,000 output tokens); the example caps output at 4,096 tokens. |
 | `vision` | `load-testing-vision-prompt.md` | About 40–70 text input tokens, plus image tokens; up to 128 output tokens in this example. |
 
 These are estimates, not measured usage: tokenization, chat formatting and image
 processing vary by model and provider. The output limit is a maximum, not a
 guarantee; responses may finish early or be truncated. For the long-context
-mode, configure a context window large enough for both input and output (at
-least 32,768 tokens as a starting point), and increase the timeout if needed.
+mode, configure a context window large enough for both input and output (65,536
+tokens is a reasonable starting point), and increase the timeout if needed.
 Servers may reject or truncate inputs that exceed their configured context.
 
 An `image` turns a mode into an OpenAI-style multimodal request. Before sending

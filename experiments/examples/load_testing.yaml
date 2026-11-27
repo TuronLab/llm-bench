@@ -19,10 +19,9 @@ load_testing:
       # The original normal load test, now named explicitly.
       - name: load
         input: "file://./experiments/inputs/load-testing-load-prompt.md"
-      # 64 copies exercise prefill and KV-cache behaviour; allow a long response.
+      # The prompt itself contains a long casebook; allow a long response.
       - name: long-context
         input: "file://./experiments/inputs/load-testing-long-context-prompt.md"
-        input_repetitions: 64
         max_output_tokens: 4096
       - name: vision
         input: "file://./experiments/inputs/load-testing-vision-prompt.md"

@@ -121,7 +121,6 @@ export default function ExperimentBuilder() {
         loadTestModes["long-context"] && {
           name: "long-context",
           input: longContextInput.trim(),
-          input_repetitions: 64,
           max_output_tokens: 4096,
         },
         loadTestModes.vision && {
@@ -319,7 +318,7 @@ export default function ExperimentBuilder() {
                     </label>
                   ))}
                 </div>
-                <p className="field-help">Long context repeats its prompt 64 times and allows 4,096 output tokens. Vision checks image support before sending Lena.</p>
+                <p className="field-help">Long context uses a large prompt and allows 4,096 output tokens. Vision checks image support before sending Lena.</p>
 
                 <label>Load prompt or file URI {loadTestModes.load ? "*" : ""}</label>
                 <textarea
