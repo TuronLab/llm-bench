@@ -32,6 +32,7 @@ export default function ExperimentBuilder() {
   const [loadTestingEnabled, setLoadTestingEnabled] = useState(false);
   const [concurrentUsers, setConcurrentUsers] = useState("1, 2, 4, 8");
   const [loadTestingInput, setLoadTestingInput] = useState("file://./experiments/inputs/load-testing-load-prompt.md");
+  const [longContextInput, setLongContextInput] = useState("file://./experiments/inputs/load-testing-long-context-prompt.md");
   const [loadTestModes, setLoadTestModes] = useState({ load: true, "long-context": true, vision: true });
   const [maxOutputTokens, setMaxOutputTokens] = useState(128);
   const [requestsPerUser, setRequestsPerUser] = useState(1);
@@ -86,7 +87,8 @@ export default function ExperimentBuilder() {
     && parsedConcurrentUsers.length > 0
     && parsedConcurrentUsers.length === concurrentUsers.split(",").filter((value) => value.trim()).length
     && selectedLoadModes.length > 0
-    && (!(loadTestModes.load || loadTestModes["long-context"]) || Boolean(loadTestingInput.trim()))
+    && (!loadTestModes.load || Boolean(loadTestingInput.trim()))
+    && (!loadTestModes["long-context"] || Boolean(longContextInput.trim()))
     && Number(maxOutputTokens) > 0
     && Number(requestsPerUser) > 0
     && Number(temperature) >= 0
@@ -118,13 +120,13 @@ export default function ExperimentBuilder() {
         loadTestModes.load && { name: "load", input: loadTestingInput.trim() },
         loadTestModes["long-context"] && {
           name: "long-context",
-          input: loadTestingInput.trim(),
+          input: longContextInput.trim(),
           input_repetitions: 64,
           max_output_tokens: 4096,
         },
         loadTestModes.vision && {
           name: "vision",
-          input: "Describe this image in detail, including the subject, composition, colours, lighting, and visible artefacts.",
+          input: "file://./experiments/inputs/load-testing-vision-prompt.md",
           image: "file://./experiments/assets/lena.png",
         },
       ].filter(Boolean);
@@ -317,13 +319,21 @@ export default function ExperimentBuilder() {
                     </label>
                   ))}
                 </div>
-                <p className="field-help">Long context repeats the load prompt 64 times and allows 4,096 output tokens. Vision checks image support before sending Lena.</p>
+                <p className="field-help">Long context repeats its prompt 64 times and allows 4,096 output tokens. Vision checks image support before sending Lena.</p>
 
-                <label>Load prompt or file URI {(loadTestModes.load || loadTestModes["long-context"]) ? "*" : ""}</label>
+                <label>Load prompt or file URI {loadTestModes.load ? "*" : ""}</label>
                 <textarea
                   rows="4"
                   value={loadTestingInput}
                   onChange={(e) => setLoadTestingInput(e.target.value)}
+                  placeholder="Prompt text, or file://./experiments/inputs/prompt.md"
+                />
+
+                <label>Long-context prompt or file URI {loadTestModes["long-context"] ? "*" : ""}</label>
+                <textarea
+                  rows="4"
+                  value={longContextInput}
+                  onChange={(e) => setLongContextInput(e.target.value)}
                   placeholder="Prompt text, or file://./experiments/inputs/prompt.md"
                 />
 

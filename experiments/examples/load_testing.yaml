@@ -19,14 +19,13 @@ load_testing:
       # The original normal load test, now named explicitly.
       - name: load
         input: "file://./experiments/inputs/load-testing-load-prompt.md"
-      # 64 copies make a roughly 15,000-word prompt. The long context and
-      # output budget exercise prefill and KV-cache behaviour.
+      # 64 copies exercise prefill and KV-cache behaviour; allow a long response.
       - name: long-context
-        input: "file://./experiments/inputs/load-testing-load-prompt.md"
+        input: "file://./experiments/inputs/load-testing-long-context-prompt.md"
         input_repetitions: 64
         max_output_tokens: 4096
       - name: vision
-        input: "Describe this image in detail, including the subject, composition, colours, lighting, and visible artefacts."
+        input: "file://./experiments/inputs/load-testing-vision-prompt.md"
         image: "file://./experiments/assets/lena.png"
     max_output_tokens: 128
     requests_per_user: 2
