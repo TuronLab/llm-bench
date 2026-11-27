@@ -135,19 +135,20 @@ export default function LoadTesting() {
             {groupedRows.map((row) => {
               const showModel = row.model !== previousModel;
               previousModel = row.model;
+              const incompatibleLevels = Object.entries(row.values).filter(([, result]) => result.status === "Incompatible");
               return <tr key={`${row.model}-${row.provider}-${row.mode}-${JSON.stringify(row.metadata)}`}>
                 {showModel && <td rowSpan={modelCounts[row.model]}><a href={`/model/${encodeURIComponent(row.model)}?from=load_testing`}>{row.model}</a></td>}
-                <td>{row.provider}</td><td title={formatMetadata(row.metadata)} style={{ textAlign: "left" }}><Metadata value={{ ...(row.metadata.common || {}), ...(row.metadata.extra_conf || {}), ...(row.metadata.resources || {}), mode: row.mode, input: shorten(Object.values(row.values)[0]?.input_filename || Object.values(row.values)[0]?.input || "") }} /></td>
+                <td>{row.provider}</td><td title={formatMetadata(row.metadata)} style={{ textAlign: "left" }}><Metadata value={{ ...(row.metadata.common || {}), ...(row.metadata.extra_conf || {}), ...(row.metadata.resources || {}), mode: row.mode, input: shorten(Object.values(row.values)[0]?.input_filename || Object.values(row.values)[0]?.input || "") }} />{incompatibleLevels.length > 0 && <div className="incompatible-status" title={incompatibleLevels.map(([level, result]) => `${level}: ${result.metadata?.common?.vision_compatibility || result.metrics?.errors?.join(", ") || "Incompatible"}`).join("\n")}><strong>Incompatible Test Conf</strong></div>}</td>
                 {concurrentUsers.flatMap((level) => {
                   const result = row.values[level];
                   const metrics = result?.metrics;
                   return [
-                    <td key={`${level}-ttft`} className="metric-group-start">{result?.status === "Incompatible" ? "Incompatible" : formatSeconds(metrics?.ttft_p50_seconds)}</td>,
-                    <td key={`${level}-latency`}>{result?.status === "Incompatible" ? "Incompatible" : formatSeconds(metrics?.latency_p95_seconds)}</td>,
-                    <td key={`${level}-perceived`}>{result?.status === "Incompatible" ? "Incompatible" : <>{formatRate(metrics?.perceived_tokens_per_second_mean)}{metrics?.tokens_estimated ? "*" : ""}</>}</td>,
-                    <td key={`${level}-rate`}>{result?.status === "Incompatible" ? "Incompatible" : <>{formatRate(metrics?.output_tokens_per_second)}{metrics?.tokens_estimated ? "*" : ""}</>}</td>,
-                    ...memoryColumns(level).map(({ key }) => <td key={`${level}-${key}`} title={metrics?.memory_source || ""}>{result ? formatMemory(metrics?.[key]) : "-"}</td>),
-                    <td key={`${level}-errors`}>{result?.status === "Incompatible" ? "Incompatible" : metrics ? `${metrics.failed_requests}/${metrics.requests}` : "-"}</td>,
+                    <td key={`${level}-ttft`} className="metric-group-start">{result?.status === "Incompatible" ? "—" : formatSeconds(metrics?.ttft_p50_seconds)}</td>,
+                    <td key={`${level}-latency`}>{result?.status === "Incompatible" ? "—" : formatSeconds(metrics?.latency_p95_seconds)}</td>,
+                    <td key={`${level}-perceived`}>{result?.status === "Incompatible" ? "—" : <>{formatRate(metrics?.perceived_tokens_per_second_mean)}{metrics?.tokens_estimated ? "*" : ""}</>}</td>,
+                    <td key={`${level}-rate`}>{result?.status === "Incompatible" ? "—" : <>{formatRate(metrics?.output_tokens_per_second)}{metrics?.tokens_estimated ? "*" : ""}</>}</td>,
+                    ...memoryColumns(level).map(({ key }) => <td key={`${level}-${key}`} title={metrics?.memory_source || ""}>{result?.status === "Incompatible" ? "—" : result ? formatMemory(metrics?.[key]) : "-"}</td>),
+                    <td key={`${level}-errors`}>{result?.status === "Incompatible" ? "—" : metrics ? `${metrics.failed_requests}/${metrics.requests}` : "-"}</td>,
                   ];
                 })}
               </tr>;
