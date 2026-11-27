@@ -1,4 +1,4 @@
-"""Managed native MLX servers controlled through the macOS host agent."""
+"""Managed native model servers controlled through the macOS host agent."""
 
 from __future__ import annotations
 
@@ -14,9 +14,10 @@ from infrastructure.providers.base import ModelInfo, Provider, ProviderError, Pr
 class MLXProvider(Provider):
     def __init__(self, config):
         super().__init__(config)
-        self.model = str(config.options.get("model", ""))
+        model_key = "model_path" if config.type == "metal-llamacpp" else "model"
+        self.model = str(config.options.get(model_key, ""))
         if not self.model:
-            raise ProviderError("MLX provider requires a model")
+            raise ProviderError(f"{config.type} provider requires {model_key}")
         default_host = "host.docker.internal" if Path("/.dockerenv").exists() else "127.0.0.1"
         self.agent_url = str(config.options.get("agent_url") or os.getenv(
             "BENCHLAB_MLX_AGENT_URL", f"http://{default_host}:8877"
@@ -54,11 +55,16 @@ class MLXProvider(Provider):
         if not self.token:
             raise ProviderError("Set BENCHLAB_MLX_AGENT_TOKEN in both the backend and macOS agent")
         self.status = ProviderStatus.STARTING
-        response = self._agent_request("POST", "/servers", json={
+        data = {
             "runtime": self.config.type,
             "model": self.model,
             "extra_args": self.config.options.get("extra_args", []),
-        })
+        }
+        if self.config.type == "metal-llamacpp":
+            for key in ("context_length", "gpu_layers", "threads"):
+                if key in self.config.options:
+                    data[key] = self.config.options[key]
+        response = self._agent_request("POST", "/servers", json=data)
         self.server_id = response["id"]
         self.resource_info = response.get("resources")
         self.runtime_version = response.get("runtime_version")
@@ -87,13 +93,13 @@ class MLXProvider(Provider):
             status = self._agent_request("GET", f"/servers/{self.server_id}")
             if not status["running"]:
                 self.status = ProviderStatus.ERROR
-                raise ProviderError(f"MLX server exited ({status['returncode']}):\n{status['logs']}")
+                raise ProviderError(f"{self.config.type} server exited ({status['returncode']}):\n{status['logs']}")
             if self._health_check():
                 break
             time.sleep(poll_interval)
         else:
             self.status = ProviderStatus.ERROR
-            raise ProviderError(f"MLX server did not start within {timeout}s.\n{self.logs()}")
+            raise ProviderError(f"{self.config.type} server did not start within {timeout}s.\n{self.logs()}")
 
         # mlx-lm can load models lazily; do this before timing any benchmark.
         try:
@@ -107,7 +113,7 @@ class MLXProvider(Provider):
         except httpx.HTTPError as exc:
             self.status = ProviderStatus.ERROR
             detail = exc.response.text if isinstance(exc, httpx.HTTPStatusError) else str(exc)
-            raise ProviderError(f"MLX model warmup failed: {detail}\n{self.logs()}") from exc
+            raise ProviderError(f"{self.config.type} model warmup failed: {detail}\n{self.logs()}") from exc
         self.status = ProviderStatus.READY
 
     def endpoint(self):

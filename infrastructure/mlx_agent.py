@@ -1,4 +1,4 @@
-"""Native macOS process manager and streaming proxy for MLX servers."""
+"""Native macOS process manager and streaming proxy for model servers."""
 
 from __future__ import annotations
 
@@ -71,22 +71,35 @@ class ServerManager:
 
     def start(self, data):
         runtime, model, extra = data.get("runtime"), data.get("model"), data.get("extra_args", [])
-        if runtime not in ("mlx_lm", "vllm_mlx") or not isinstance(model, str) or not model.strip():
+        if runtime not in ("mlx_lm", "vllm_mlx", "metal-llamacpp") or not isinstance(model, str) or not model.strip():
             raise ValueError("A supported runtime and a non-empty model are required")
         if not isinstance(extra, list) or not all(isinstance(arg, str) for arg in extra):
             raise ValueError("extra_args must be a list of strings")
         reserved = {"--host", "--port", "--model", "--served-model-name"}
+        if runtime == "metal-llamacpp":
+            reserved |= {"-m", "--alias", "-a", "-hf", "-hfr", "--hf-repo", "-hff", "--hf-file",
+                         "-mu", "--model-url", "--models-dir", "--models-preset"}
         if any(arg.split("=", 1)[0] in reserved for arg in extra):
             raise ValueError("extra_args cannot override the model, host, port, or served name")
-        executable = "mlx_lm.server" if runtime == "mlx_lm" else "vllm-mlx"
+        executable = {"mlx_lm": "mlx_lm.server", "vllm_mlx": "vllm-mlx",
+                      "metal-llamacpp": "llama-server"}[runtime]
         command = shutil.which(executable)
         if not command:
             raise ValueError(f"{executable} not found; install the runtime in the agent environment")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        args = ([command, "--model", model] if runtime == "mlx_lm" else
-                [command, "serve", model, "--served-model-name", model])
+        if runtime == "metal-llamacpp":
+            if not os.path.isabs(model) or not os.path.isfile(model):
+                raise ValueError("metal-llamacpp requires an absolute path to a GGUF file on the Mac")
+            args = [command, "--model", model, "--alias", model,
+                    "--ctx-size", str(data.get("context_length", 4096)),
+                    "--n-gpu-layers", str(data.get("gpu_layers", 999))]
+            if data.get("threads") is not None:
+                args += ["--threads", str(data["threads"])]
+        else:
+            args = ([command, "--model", model] if runtime == "mlx_lm" else
+                    [command, "serve", model, "--served-model-name", model])
         args += ["--host", "127.0.0.1", "--port", str(port), *extra]
         log = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
         try:
@@ -102,8 +115,11 @@ class ServerManager:
         with self.lock:
             self.servers[server_id] = {"process": process, "port": port, "log": log}
         try:
-            version = importlib.metadata.version("mlx-lm" if runtime == "mlx_lm" else "vllm-mlx")
-        except importlib.metadata.PackageNotFoundError:
+            version = (subprocess.check_output([command, "--version"], text=True, timeout=5,
+                                               stderr=subprocess.STDOUT).splitlines()[0]
+                       if runtime == "metal-llamacpp" else
+                       importlib.metadata.version("mlx-lm" if runtime == "mlx_lm" else "vllm-mlx"))
+        except (importlib.metadata.PackageNotFoundError, OSError, subprocess.SubprocessError, IndexError):
             version = None
         return {"id": server_id, "resources": host_resources(), "runtime_version": version}
 

@@ -23,6 +23,7 @@ _REGISTRY: dict[str, type[Provider]] = {
     "freetoken": FreeTokenProvider,
     "mlx_lm": MLXProvider,
     "vllm_mlx": MLXProvider,
+    "metal-llamacpp": MLXProvider,
     "vllm": VLLMProvider,
     "ollama": OllamaProvider,
     "llamacpp": LlamaCppProvider,

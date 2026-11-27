@@ -19,7 +19,7 @@ raw output, and metrics, and exposes the same workflow through a REST API, CLI,
 and web dashboard. Docker images install Python dependencies with
 [uv](https://docs.astral.sh/uv/) for faster, cached builds.
 
-The project is intended for controlled comparisons that public leaderboards do not always cover: model revisions, quantized variants, and configurations deployed on your own hardware. It supports **FreeToken**, **vLLM**, **mlx-lm**, **vllm-mlx**, **Ollama**, **llama.cpp/GGUF**, and existing **OpenAI-compatible APIs**.
+The project is intended for controlled comparisons that public leaderboards do not always cover: model revisions, quantized variants, and configurations deployed on your own hardware. It supports **FreeToken**, **vLLM**, **mlx-lm**, **vllm-mlx**, **Ollama**, **llama.cpp/GGUF** (including native Metal), and existing **OpenAI-compatible APIs**.
 
 All experiment results and execution state can be persisted either as **JSON
 files** or in a **SQLite database**, depending on the selected storage backend.
@@ -149,7 +149,8 @@ If the backend also runs natively on macOS, use `host: localhost` instead.
 The benchmark backend can remain in Docker; only the Ollama model server needs
 to run natively to access Metal.
 
-For mlx-lm and vllm-mlx, see the [native MLX agent setup](docs/providers.md#mlx-on-apple-silicon).
+For mlx-lm, vllm-mlx, and native llama.cpp with Metal, see the
+[native macOS agent setup](docs/providers.md#mlx-on-apple-silicon).
 
 
 ## Comparing model variants fairly

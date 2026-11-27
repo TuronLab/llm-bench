@@ -70,15 +70,20 @@ def agent(monkeypatch):
     log.close()
 
 
-@pytest.mark.parametrize("runtime", ["mlx_lm", "vllm_mlx"])
+@pytest.mark.parametrize("runtime", ["mlx_lm", "vllm_mlx", "metal-llamacpp"])
 def test_provider_lifecycle_and_streaming(agent, runtime):
     url, requests, manager = agent
-    provider = MLXProvider(ProviderConfig(name="test", type=runtime, options={
-        "model": "example", "agent_url": url, "extra_args": ["--some-option", "value"]
-    }))
+    model_key = "model_path" if runtime == "metal-llamacpp" else "model"
+    options = {model_key: "example", "agent_url": url, "extra_args": ["--some-option", "value"]}
+    if runtime == "metal-llamacpp":
+        options.update(context_length=2048, gpu_layers=42, threads=4)
+    provider = MLXProvider(ProviderConfig(name="test", type=runtime, options=options))
     provider.start()
     provider.wait_until_ready(poll_interval=0.01)
-    assert requests == [{"runtime": runtime, "model": "example", "extra_args": ["--some-option", "value"]}]
+    expected = {"runtime": runtime, "model": "example", "extra_args": ["--some-option", "value"]}
+    if runtime == "metal-llamacpp":
+        expected.update(context_length=2048, gpu_layers=42, threads=4)
+    assert requests == [expected]
     assert provider.resource_info == {"cpu": "host"}
     assert "test-secret" not in provider.harness_model_args("example")
     with httpx.stream("POST", provider.endpoint() + "/chat/completions",
@@ -100,3 +105,34 @@ def test_agent_authentication_and_reserved_flags(agent):
         p = MLXProvider(ProviderConfig(name="test", type="mlx_lm", options={"model": "x", "agent_url": url}))
         p.token = "incorrect"
         p.start()
+
+
+def test_metal_llamacpp_command_and_model_selection(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    import infrastructure.mlx_agent as native_agent
+
+    model = tmp_path / "model.gguf"
+    model.touch()
+    process = Mock()
+    process.poll.return_value = 0
+    popen = Mock(return_value=process)
+    monkeypatch.setattr(native_agent.shutil, "which", lambda _: "/bin/llama-server")
+    monkeypatch.setattr(native_agent.subprocess, "Popen", popen)
+    monkeypatch.setattr(native_agent.subprocess, "check_output", lambda *args, **kwargs: "version: test\n")
+    monkeypatch.setattr(native_agent, "host_resources", lambda: {})
+    manager = ServerManager()
+    response = manager.start({"runtime": "metal-llamacpp", "model": str(model), "threads": 3})
+    command = popen.call_args.args[0]
+    assert command[:9] == ["/bin/llama-server", "--model", str(model), "--alias", str(model),
+                            "--ctx-size", "4096", "--n-gpu-layers", "999"]
+    assert command[9:11] == ["--threads", "3"]
+    assert command[11:14] == ["--host", "127.0.0.1", "--port"]
+    assert response["runtime_version"] == "version: test"
+    manager.close()
+
+    for flag in ("--model", "-m", "--alias", "-a", "--hf-repo", "-hfr", "--models-dir"):
+        with pytest.raises(ValueError, match="cannot override"):
+            manager.start({"runtime": "metal-llamacpp", "model": str(model), "extra_args": [flag, "other"]})
+    with pytest.raises(ValueError, match="absolute path"):
+        manager.start({"runtime": "metal-llamacpp", "model": "relative.gguf"})

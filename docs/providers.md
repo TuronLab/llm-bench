@@ -72,9 +72,10 @@ experiment run <experiment.yaml>`.
 
 ### MLX on Apple Silicon
 
-The native agent launches and stops `mlx-lm` or `vllm-mlx` for each model. On an
-Apple Silicon Mac, create a separate environment and install the runtimes you
-need (vllm-mlx also installs a compatible mlx-lm):
+The native agent launches and stops `mlx-lm`, `vllm-mlx`, or a Metal-enabled
+`llama-server` for each model. On an Apple Silicon Mac, create a separate
+environment and install the MLX runtimes you need (vllm-mlx also installs a
+compatible mlx-lm):
 
 ```bash
 uv venv .mlx-venv --python 3.12
@@ -104,6 +105,36 @@ support; mlx-lm should be used for text models. See
 [`mlx.yaml`](../experiments/examples/mlx.yaml).
 `BENCHLAB_MLX_MODELS_DIR` sets `HF_HUB_CACHE` for managed servers; without it,
 the usual Hugging Face cache settings apply. Local model paths are unchanged.
+
+For `metal-llamacpp`, install a Metal-enabled llama.cpp on the Mac (for example,
+`brew install llama.cpp`) and ensure `llama-server` is in the agent's `PATH`.
+The agent itself uses only the Python standard library, so MLX packages are not
+required for this provider. Export the token as shown above and run
+`python3 -m infrastructure.mlx_agent` from the project root. Then use an
+absolute path to a local GGUF file for each model:
+
+```yaml
+providers:
+  - type: metal-llamacpp
+    options:
+      context_length: 4096
+      gpu_layers: 999  # offload all available layers to Metal
+      # threads: 4
+      # extra_args: ["--flash-attn", "on"]
+models:
+  - /absolute/path/on/mac/model.gguf
+benchmarks: [gsm8k]
+extra_harness_args:
+  apply_chat_template: true
+```
+
+See [`metal-llamacpp.yaml`](../experiments/examples/metal-llamacpp.yaml) for a
+load-test example. The path is resolved on the Mac, not inside Docker. Use
+`options.agent_url` to override the agent address and `options.extra_args` to
+pass additional `llama-server` flags. To check GPU offloading in server logs,
+temporarily add `--verbose` to `extra_args`; a CPU-only build cannot use Metal.
+The existing `llamacpp` provider continues to run in Docker and normally uses
+only the CPU on macOS.
 
 The agent listens on the host network and requires the shared token; use it only
 on a trusted network. Traffic is HTTP, and passes through the agent, adding some
@@ -294,7 +325,7 @@ OpenAI-compatible `/v1/chat/completions` streaming endpoint; the local
 Hugging Face provider is not supported.
 
 Memory is sampled at 250 ms intervals for managed model processes only. On
-macOS MLX, `Memory` is the process group's physical footprint (including
+macOS native servers, `Memory` is the process group's physical footprint (including
 compressed memory); for Docker, it is summed process RSS and may count shared
 pages more than once. Native FreeToken uses summed process-tree RSS. `GPU` is
 per-process NVIDIA memory when available. On

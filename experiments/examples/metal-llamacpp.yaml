@@ -1,0 +1,17 @@
+name: metal-llamacpp-smoke
+description: "Native llama.cpp load test on Apple Silicon."
+providers:
+  - type: metal-llamacpp
+    options:
+      context_length: 4096
+      gpu_layers: 999
+models:
+  - /absolute/path/on/mac/model.gguf  # Replace with a local GGUF file.
+benchmarks: []
+load_testing:
+  concurrent_users: [1, 2]
+  modes:
+    - name: load
+      input: "Explain what an LLM is in a short paragraph."
+  max_output_tokens: 64
+  requests_per_user: 1
