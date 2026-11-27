@@ -53,6 +53,7 @@ from core.runner.load_testing_runner import run_load_testing_test
 from core.scheduler.job import ScheduledJob
 from core.scheduler.scheduler import Scheduler
 from infrastructure.providers.base import Provider, ProviderConfig
+from infrastructure.providers.model_cache import host_models_dir, prepare_huggingface_model
 from infrastructure.providers.registry import create_provider
 from infrastructure.storage.experiment_store import experiment_store
 from infrastructure.storage.load_testing_store import load_testing_store
@@ -333,9 +334,15 @@ def _run_experiment(experiment_id: str) -> None:
     experiment_store.save(record)
 
     definition = record.definition
+    prepared_ollama = _prepare_experiment_models(experiment_id, definition)
     for provider_spec in definition.providers:
+        record = experiment_store.get(experiment_id)
+        if record is None or record.status == ExperimentStatus.CANCELLED:
+            return
         provider_name = provider_spec.name or provider_spec.type
         provider_type = provider_spec.type
+        if not any(job.provider_name == provider_name and job.status == JobStatus.PENDING for job in record.jobs):
+            continue
         if provider_type in SINGLE_MODEL_PROVIDER_TYPES and not (
             provider_type == "freetoken" and provider_spec.options.get("manage") is False
         ):
@@ -344,10 +351,76 @@ def _run_experiment(experiment_id: str) -> None:
             )
         else:
             _run_shared_provider_experiment(
-                experiment_id, record, definition, provider_name, provider_type, provider_spec
+                experiment_id, record, definition, provider_name, provider_type, provider_spec,
+                ollama_prepared=provider_name in prepared_ollama,
             )
 
     _finalize_experiment_status(experiment_id)
+
+
+def _prepare_experiment_models(experiment_id: str, definition: ExperimentDefinition) -> set[str]:
+    """Finish supported local downloads before scheduling benchmark requests."""
+    prepared_ollama = set()
+    for spec in definition.providers:
+        provider_name = spec.name or spec.type
+        for model in definition.models:
+            record = experiment_store.get(experiment_id)
+            if record is None or record.status == ExperimentStatus.CANCELLED:
+                return prepared_ollama
+            if not any(job.provider_name == provider_name and job.model == model
+                       and job.status == JobStatus.PENDING for job in record.jobs):
+                continue
+            try:
+                prepare_huggingface_model(spec.type, model, spec.options)
+            except Exception as exc:  # noqa: BLE001 - isolate model download failures
+                logger.error("Could not prepare model %s for %s: %s", model, provider_name, exc)
+                _fail_jobs_for_models(record, [model], f"Model download failed: {exc}",
+                                      only_pending=True, provider_name=provider_name)
+    for spec in definition.providers:
+        if spec.type != "ollama" or not spec.options.get("manage", True):
+            continue
+        if not spec.options.get("models_volume") and host_models_dir() is None:
+            continue  # An ephemeral container cannot preserve a pre-download.
+        record = experiment_store.get(experiment_id)
+        if record is None or record.status == ExperimentStatus.CANCELLED:
+            return prepared_ollama
+        provider_name = spec.name or spec.type
+        pending = [model for model in definition.models if any(
+            job.provider_name == provider_name and job.model == model and job.status == JobStatus.PENDING
+            for job in record.jobs
+        )]
+        if not pending:
+            continue
+        options = dict(spec.options)
+        requested = list(dict.fromkeys([*options.get("pull_models", []), *pending]))
+        options["pull_models"] = []
+        provider = None
+        try:
+            provider = create_provider(_build_provider_config(definition, provider_name, spec.type, options, spec))
+            _start_provider(provider)
+            for model in requested:
+                record = experiment_store.get(experiment_id)
+                if record is None or record.status == ExperimentStatus.CANCELLED:
+                    return prepared_ollama
+                provider.config.options["pull_models"] = [model]
+                try:
+                    provider.pull_configured_models()
+                except Exception as exc:  # noqa: BLE001 - isolate model download failures
+                    logger.error("Could not prepare Ollama model %s: %s", model, exc)
+                    _fail_jobs_for_models(record, [model], f"Model download failed: {exc}",
+                                          only_pending=True, provider_name=provider_name)
+            prepared_ollama.add(provider_name)
+        except Exception as exc:  # noqa: BLE001 - isolate provider startup failures
+            logger.error("Could not prepare Ollama provider %s: %s", provider_name, exc)
+            _fail_jobs_for_models(record, pending, f"Model preparation failed: {exc}",
+                                  only_pending=True, provider_name=provider_name)
+        finally:
+            if provider is not None:
+                try:
+                    provider.stop()
+                except Exception:  # noqa: BLE001 - preserve preparation failures
+                    logger.exception("Error stopping Ollama after preparation")
+    return prepared_ollama
 
 
 def _run_shared_provider_experiment(
@@ -357,9 +430,15 @@ def _run_shared_provider_experiment(
     provider_name: str,
     provider_type: str,
     provider_spec,
+    ollama_prepared: bool = False,
 ) -> None:
     """One provider instance, started once, serving every model in the experiment."""
     options = dict(provider_spec.options)
+    if provider_type == "ollama" and options.get("manage", True):
+        pending = [job.model for job in record.jobs
+                   if job.provider_name == provider_name and job.status == JobStatus.PENDING]
+        options["pull_models"] = ([] if ollama_prepared else
+                                  list(dict.fromkeys([*options.get("pull_models", []), *pending])))
     if provider_type == "freetoken" and definition.models:
         options.setdefault("model", definition.models[0])
     provider_config = _build_provider_config(definition, provider_name, provider_type, options, provider_spec)
@@ -532,6 +611,9 @@ def _start_provider(provider: Provider) -> None:
 
 def _make_job_runner(provider: Provider, job: JobRecord, definition: ExperimentDefinition):
     def _runner() -> None:
+        warmup = getattr(provider, "warmup_model", None)
+        if callable(warmup):
+            warmup(job.model)
         if job.kind == "load_testing":
             if definition.load_testing is None:  # Defensive: persisted malformed job.
                 raise RuntimeError("LoadTesting job is missing its configuration")

@@ -12,6 +12,7 @@ import httpx
 
 from infrastructure.providers.base import ModelInfo, Provider, ProviderError, ProviderStatus
 from infrastructure.providers.docker_runtime import DockerContainerRuntime
+from infrastructure.providers.model_cache import host_models_dir
 
 logger = logging.getLogger("benchlab.providers.ollama")
 
@@ -48,8 +49,10 @@ class OllamaProvider(Provider):
             return
         opts = self.config.options
         volumes = {}
-        if opts.get("models_volume"):
-            volumes[opts["models_volume"]] = {"bind": "/root/.ollama", "mode": "rw"}
+        host_root = host_models_dir()
+        models_volume = opts.get("models_volume") or (str(host_root / "ollama") if host_root else None)
+        if models_volume:
+            volumes[models_volume] = {"bind": "/root/.ollama", "mode": "rw"}
         try:
             self._runtime.run(
                 name=self._container_name,
@@ -82,6 +85,7 @@ class OllamaProvider(Provider):
         for model in self.config.options.get("pull_models", []):
             logger.info("Pulling Ollama model %s", model)
             last_percent = -1
+            finished = False
             with httpx.stream(
                 "POST", f"{self._base()}/api/pull", json={"name": model}, timeout=None
             ) as response:
@@ -90,7 +94,11 @@ class OllamaProvider(Provider):
                     if not line:
                         continue
                     event = json.loads(line)
+                    if event.get("error"):
+                        raise ProviderError(f"Ollama could not download {model}: {event['error']}")
                     status = event.get("status", "unknown")
+                    if status == "success":
+                        finished = True
                     completed = event.get("completed")
                     total = event.get("total")
                     if completed is not None and total:
@@ -106,6 +114,8 @@ class OllamaProvider(Provider):
                         )
                     else:
                         logger.info("Ollama model %s: %s", model, status)
+            if not finished:
+                raise ProviderError(f"Ollama download for {model} ended before reporting success")
             logger.info("Finished pulling Ollama model %s", model)
 
     def list_models(self) -> list[ModelInfo]:
@@ -116,6 +126,19 @@ class OllamaProvider(Provider):
             return [ModelInfo(id=m["name"], name=m["name"], size_bytes=m.get("size")) for m in models]
         except httpx.HTTPError as exc:
             raise ProviderError(f"Could not list Ollama models: {exc}") from exc
+
+    def warmup_model(self, model: str) -> None:
+        if not self._manage:
+            return
+        try:
+            response = httpx.post(
+                f"{self.endpoint()}/chat/completions",
+                json={"model": model, "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 1},
+                timeout=float(self.config.options.get("ready_timeout_seconds", 1800)),
+            )
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"Ollama model {model} failed to load: {exc}") from exc
 
     def vision_compatibility(self, model: str) -> tuple[bool, str]:
         configured = self._configured_vision_compatibility(model)

@@ -13,9 +13,7 @@
 # after use" from the project requirements. They still run on the same
 # Docker daemon/network so the API service can reach them.
 #
-# Only ./experiments, ./results, and (optionally) ./logs are bind-mounted
-# from the host; everything else (Python packages, model downloads, caches,
-# venvs) lives entirely inside container filesystems and volumes.
+# Experiments, results, logs, and model caches are bind-mounted from the host.
 name: llm-bench
 
 services:
@@ -37,13 +35,18 @@ services:
       BENCHLAB_CORS_ORIGINS: "*"
       BENCHLAB_LOG_LEVEL: INFO
       BENCHLAB_MLX_AGENT_TOKEN: ${BENCHLAB_MLX_AGENT_TOKEN:-}
+      BENCHLAB_MODELS_DIR: /app/models
+      BENCHLAB_HOST_MODELS_DIR: ${BENCHLAB_HOST_MODELS_DIR:-}
+      HF_HOME: /app/models/huggingface
+      HF_HUB_CACHE: /app/models/huggingface/hub
+      HF_TOKEN: ${HF_TOKEN:-}
     volumes:
       # Persistent, host-visible data -- the only things that survive
       # outside of Docker.
       - ./experiments:/app/experiments
       - ./results:/app/results
       - ./logs:/app/logs
-      - ./models:/app/models:ro
+      - ${BENCHLAB_HOST_MODELS_DIR:-./models}:/app/models
       # Docker socket so the API service can launch/stop provider containers.
       - /var/run/docker.sock:/var/run/docker.sock
     networks:

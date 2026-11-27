@@ -4,6 +4,34 @@ An experiment selects one or more providers, model identifiers, benchmark tasks,
 
 Start from [`infrastructure/templates/experiment_template.yaml`](https://github.com/TuronLab/llm-bench/blob/main/infrastructure/templates/experiment_template.yaml).
 
+## Shared model storage and preparation
+
+The default shared directory is `models/` in the project. Hugging Face files
+are cached under `models/huggingface/hub`, while managed Ollama uses
+`models/ollama`. The API prepares Hugging Face model IDs and pulls managed
+Ollama models before scheduling experiment jobs. A failed download fails the
+affected model's jobs while other models can continue. Managed Ollama models
+are also warmed up before each job so their initial load is outside the test.
+
+Hugging Face, vLLM, managed FreeToken and the local MLX agent can reuse the same
+Hugging Face cache. A cache entry is reusable only when the repository, revision
+and files are compatible. MLX weights, GGUF files, and Ollama's model store are
+different formats; they cannot be substituted for one another automatically.
+llama.cpp providers require a local GGUF path. External APIs, external Ollama,
+remote MLX agents and custom provider caches manage their own model preparation.
+
+Preparation selects safetensors when available, otherwise PyTorch weights;
+other file formats and unusual layouts may require `options.prepare_model: false`
+and provider-specific configuration. Hugging Face repository metadata
+is checked online before preparing a model. Use `HF_TOKEN` for gated models.
+For a custom directory, set `BENCHLAB_HOST_MODELS_DIR` to the same absolute
+host path for Docker Compose and the macOS agent. Existing caches are not
+migrated automatically; move or configure them explicitly if needed. Existing
+`host_models_dir` and `models_volume` provider options, and the agent's
+`BENCHLAB_MLX_MODELS_DIR`, `HF_HOME` or `HF_HUB_CACHE` settings, continue to
+select their own caches. When a custom cache or remote agent is not shared with
+the backend, the provider handles its own downloads and readiness timeout.
+
 ## Comparing quantized and unquantized candidates
 
 Use identifiers that make the variant unambiguous and run the same tasks with the same harness arguments. For example, an Ollama comparison might use tags such as `model:7b-q4_K_M` and `model:3b-fp16` if those are the exact locally available variants. The labels are illustrative: use the tags your registry actually exposes.
@@ -82,7 +110,8 @@ uv venv .mlx-venv --python 3.12
 uv pip install --python .mlx-venv/bin/python vllm-mlx  # or mlx-lm alone
 export BENCHLAB_MLX_AGENT_TOKEN="$(openssl rand -hex 32)"
 # Optional: choose the host directory for downloaded Hugging Face models.
-export BENCHLAB_MLX_MODELS_DIR="$PWD/models/mlx-cache"
+# The default cache is "$PWD/models/huggingface/hub".
+# export BENCHLAB_HOST_MODELS_DIR="/absolute/path/to/models"
 PATH="$PWD/.mlx-venv/bin:$PATH" .mlx-venv/bin/python -m infrastructure.mlx_agent
 ```
 
@@ -103,8 +132,9 @@ from a native backend; override it with `options.agent_url` if needed. Optional
 known vision-capable vllm-mlx models when the server does not advertise image
 support; mlx-lm should be used for text models. See
 [`mlx.yaml`](../experiments/examples/mlx.yaml).
-`BENCHLAB_MLX_MODELS_DIR` sets `HF_HUB_CACHE` for managed servers; without it,
-the usual Hugging Face cache settings apply. Local model paths are unchanged.
+`BENCHLAB_MLX_MODELS_DIR` overrides the agent's Hugging Face hub cache. When
+set, it must point to the shared `huggingface/hub` directory for pre-downloads
+to be reused. Local model paths are unchanged.
 
 For `metal-llamacpp`, install a Metal-enabled llama.cpp on the Mac (for example,
 `brew install llama.cpp`) and ensure `llama-server` is in the agent's `PATH`.

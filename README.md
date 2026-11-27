@@ -152,6 +152,10 @@ to run natively to access Metal.
 For mlx-lm, vllm-mlx, and native llama.cpp with Metal, see the
 [native macOS agent setup](docs/providers.md#mlx-on-apple-silicon).
 
+Compatible local providers share the model cache under `models/`. See
+[shared model storage and preparation](docs/providers.md#shared-model-storage-and-preparation)
+for download behavior and format limitations.
+
 
 ## Comparing model variants fairly
 

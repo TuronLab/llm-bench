@@ -64,6 +64,18 @@ def host_resources():
             "gpu": None}
 
 
+def agent_hf_cache_dir():
+    cache = os.environ.get("BENCHLAB_MLX_MODELS_DIR") or os.environ.get("HF_HUB_CACHE")
+    if not cache and os.environ.get("HF_HOME"):
+        cache = os.path.join(os.environ["HF_HOME"], "hub")
+    if not cache:
+        root = os.environ.get("BENCHLAB_HOST_MODELS_DIR") or os.path.join(
+            os.path.dirname(os.path.dirname(__file__)), "models"
+        )
+        cache = os.path.join(root, "huggingface", "hub")
+    return os.path.abspath(os.path.expanduser(cache))
+
+
 class ServerManager:
     def __init__(self):
         self.servers = {}
@@ -104,8 +116,7 @@ class ServerManager:
         log = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
         try:
             env = os.environ.copy()
-            if env.get("BENCHLAB_MLX_MODELS_DIR"):
-                env["HF_HUB_CACHE"] = os.path.abspath(os.path.expanduser(env["BENCHLAB_MLX_MODELS_DIR"]))
+            env["HF_HUB_CACHE"] = agent_hf_cache_dir()
             process = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT,
                                        start_new_session=True, env=env)
         except OSError:
@@ -192,6 +203,9 @@ def handler_for(manager, token):
 
         def do_GET(self):
             if not self.authorized():
+                return
+            if self.path == "/info":
+                self.reply(200, {"hf_hub_cache": agent_hf_cache_dir()})
                 return
             path = urlsplit(self.path).path.split("/")
             if len(path) == 4 and path[1] == "servers" and path[3] == "memory":

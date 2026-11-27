@@ -10,6 +10,7 @@ import httpx
 
 from infrastructure.providers.base import ModelInfo, Provider, ProviderError, ProviderStatus
 from infrastructure.providers.docker_runtime import DockerContainerRuntime
+from infrastructure.providers.model_cache import host_models_dir
 
 logger = logging.getLogger("benchlab.providers.vllm")
 
@@ -55,6 +56,8 @@ class VLLMProvider(Provider):
             "--port", str(self._port),
             "--host", "0.0.0.0",
         ]
+        if opts.get("revision"):
+            cmd.extend(["--revision", str(opts["revision"])])
         cmd.extend(opts.get("extra_args", []))
 
         env = {}
@@ -68,8 +71,10 @@ class VLLMProvider(Provider):
             env["HUGGING_FACE_HUB_TOKEN"] = opts["hf_token"]
 
         volumes = {}
-        if opts.get("host_models_dir"):
-            volumes[opts["host_models_dir"]] = {"bind": "/root/.cache/huggingface", "mode": "rw"}
+        host_root = host_models_dir()
+        cache = opts.get("host_models_dir") or (str(host_root / "huggingface") if host_root else None)
+        if cache:
+            volumes[cache] = {"bind": "/root/.cache/huggingface", "mode": "rw"}
 
         try:
             self._runtime.run(
@@ -98,6 +103,10 @@ class VLLMProvider(Provider):
             return resp.status_code == 200
         except httpx.HTTPError:
             return False
+
+    def wait_until_ready(self, timeout: float = 1800.0, poll_interval: float = 2.0) -> None:
+        timeout = float(self.config.options.get("ready_timeout_seconds", timeout))
+        super().wait_until_ready(timeout=timeout, poll_interval=poll_interval)
 
     def list_models(self) -> list[ModelInfo]:
         try:

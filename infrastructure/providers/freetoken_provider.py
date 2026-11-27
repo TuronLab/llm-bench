@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 import subprocess
 import tempfile
@@ -13,6 +14,7 @@ import httpx
 
 from infrastructure.providers.base import ModelInfo, Provider, ProviderError, ProviderStatus
 from infrastructure.providers.docker_runtime import DockerContainerRuntime
+from infrastructure.providers.model_cache import host_models_dir, huggingface_cache_dir
 
 DEFAULT_PORT = 1919
 DEFAULT_IMAGE = "benchlab-freetoken:0.2.3"
@@ -79,11 +81,13 @@ class FreeTokenProvider(Provider):
         )
         self._log_path = Path(self._log_file.name)
         try:
+            cache = Path(options["host_models_dir"]) if options.get("host_models_dir") else huggingface_cache_dir()
             self._process = subprocess.Popen(
                 command,
                 stdout=self._log_file,
                 stderr=subprocess.STDOUT,
                 text=True,
+                env={**os.environ, "HF_HUB_CACHE": str(cache / "hub")},
             )
         except OSError as exc:
             self.status = ProviderStatus.ERROR
@@ -93,8 +97,10 @@ class FreeTokenProvider(Provider):
     def _start_container(self) -> None:
         options = self.config.options
         model_path = self._model
+        host_root = host_models_dir()
+        default_cache = str(host_root / "huggingface") if host_root else "benchlab-freetoken-hf-cache"
         volumes = {
-            str(options.get("host_models_dir") or "benchlab-freetoken-hf-cache"): {
+            str(options.get("host_models_dir") or default_cache): {
                 "bind": "/root/.cache/huggingface",
                 "mode": "rw",
             }

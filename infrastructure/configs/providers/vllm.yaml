@@ -19,6 +19,7 @@ options:
   # it follows gpus (cpu when gpus is false).
   # hf_token: "<your-huggingface-token>"        # only needed for gated models
   # host_models_dir: /path/on/host/to/hf-cache  # persist downloads across runs
+  # ready_timeout_seconds: 1800  # increase for large downloads or model loading
   extra_args: []                                 # additional raw vllm serve flags
 supports_concurrency: false   # a single vLLM instance should not be double-booked
 keep_alive: false

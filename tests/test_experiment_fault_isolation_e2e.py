@@ -98,6 +98,9 @@ def test_single_model_provider_start_failure_is_isolated_to_that_model():
         "apps.api.app.services.experiment_service.create_provider",
         side_effect=lambda cfg: _FakeSingleModelProvider(cfg, fail_models={"broken-model"}),
     ), patch(
+        "apps.api.app.services.experiment_service.prepare_huggingface_model",
+        return_value=False,
+    ), patch(
         "apps.api.app.services.experiment_service.run_benchmark",
         side_effect=_fake_run_benchmark,
     ):
@@ -118,6 +121,62 @@ def test_single_model_provider_start_failure_is_isolated_to_that_model():
     assert statuses_by_model["good-model-2"] == {"completed"}
     assert statuses_by_model["broken-model"] == {"failed"}
     assert record["status"] == "completed", "partial success must still be an overall COMPLETED experiment"
+
+
+def test_model_downloads_finish_before_jobs_and_failures_are_isolated():
+    prepared = []
+
+    def prepare(provider_type, model, options):
+        prepared.append(model)
+        if model == "bad-model":
+            raise RuntimeError("download failed")
+
+    def create(config):
+        assert prepared == ["good-model", "bad-model"]
+        return _FakeSingleModelProvider(config, fail_models=set())
+
+    with patch("apps.api.app.services.experiment_service.prepare_huggingface_model", side_effect=prepare), \
+         patch("apps.api.app.services.experiment_service.create_provider", side_effect=create), \
+         patch("apps.api.app.services.experiment_service.run_benchmark", side_effect=_fake_run_benchmark):
+        record = _run_experiment_and_wait({
+            "name": "e2e-model-preparation-isolation",
+            "provider": {"type": "vllm", "options": {}},
+            "models": ["good-model", "bad-model"],
+            "benchmarks": ["gsm8k"],
+        })
+    statuses = {job["model"]: job["status"] for job in record["jobs"]}
+    assert statuses == {"good-model": "completed", "bad-model": "failed"}
+
+
+def test_managed_ollama_prepares_models_before_jobs_without_repulling(tmp_path):
+    pulled = []
+
+    class FakeOllama(_FakeSingleModelProvider):
+        def pull_configured_models(self):
+            for model in self.config.options.get("pull_models", []):
+                pulled.append(model)
+                if model == "bad-model":
+                    raise RuntimeError("download failed")
+
+    def create(config):
+        return FakeOllama(config, fail_models=set())
+
+    def run(*args, **kwargs):
+        assert pulled == ["good-model", "bad-model"]
+        return _fake_run_benchmark(*args, **kwargs)
+
+    with patch("apps.api.app.services.experiment_service.host_models_dir", return_value=tmp_path), \
+         patch("apps.api.app.services.experiment_service.create_provider", side_effect=create), \
+         patch("apps.api.app.services.experiment_service.run_benchmark", side_effect=run):
+        record = _run_experiment_and_wait({
+            "name": "e2e-ollama-preparation",
+            "provider": {"type": "ollama", "options": {}},
+            "models": ["good-model", "bad-model"],
+            "benchmarks": ["gsm8k"],
+        })
+    statuses = {job["model"]: job["status"] for job in record["jobs"]}
+    assert statuses == {"good-model": "completed", "bad-model": "failed"}
+    assert pulled == ["good-model", "bad-model"]
 
 
 if __name__ == "__main__":

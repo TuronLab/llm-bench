@@ -175,6 +175,10 @@ def run_benchmark(
 
     start = time.monotonic()
     env = os.environ.copy()
+    if provider.config.type == "huggingface":
+        from infrastructure.providers.model_cache import huggingface_cache_dir
+
+        env["HF_HUB_CACHE"] = str(huggingface_cache_dir() / "hub")
     if provider.api_key():
         env["OPENAI_API_KEY"] = provider.api_key()
     with open(log_path, "w", encoding="utf-8") as log_file:
