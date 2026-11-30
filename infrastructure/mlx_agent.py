@@ -20,6 +20,8 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+from infrastructure.serving import llamacpp_context_size, positive_int, serving_flags
+
 
 RUNTIMES = ("mlx_lm", "vllm_mlx", "metal-llamacpp", "freetoken-metal")
 # Runtimes whose executable reports its version with ``--version``.
@@ -108,12 +110,6 @@ def resolve_checkpoint_dir(model):
     return max(candidates, key=os.path.getmtime)
 
 
-def positive_int(value, name):
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
-    return value
-
-
 class ServerManager:
     def __init__(self):
         self.servers = {}
@@ -142,11 +138,19 @@ class ServerManager:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
+        users = data.get("max_concurrent_users")
+        if users is not None:
+            positive_int(users, "max_concurrent_users")
+        prefix_cache = data.get("prefix_cache", False)
+        if not isinstance(prefix_cache, bool):
+            raise ValueError("prefix_cache must be a boolean")
+        # Without explicit settings the prefix cache is off, as in the backend.
+        serving = serving_flags(runtime, users, prefix_cache)
         if runtime == "metal-llamacpp":
             if not os.path.isabs(model) or not os.path.isfile(model):
                 raise ValueError("metal-llamacpp requires an absolute path to a GGUF file on the Mac")
             args = [command, "--model", model, "--alias", model,
-                    "--ctx-size", str(data.get("context_length", 4096)),
+                    "--ctx-size", str(llamacpp_context_size(data.get("context_length", 4096), users)),
                     "--n-gpu-layers", str(data.get("gpu_layers", 999))]
             if data.get("threads") is not None:
                 args += ["--threads", str(data["threads"])]
@@ -161,7 +165,7 @@ class ServerManager:
         else:
             args = ([command, "--model", model] if runtime == "mlx_lm" else
                     [command, "serve", model, "--served-model-name", model])
-        args += ["--host", "127.0.0.1", "--port", str(port), *extra]
+        args += [*serving, "--host", "127.0.0.1", "--port", str(port), *extra]
         log = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
         try:
             env = os.environ.copy()

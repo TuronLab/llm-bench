@@ -70,6 +70,16 @@ class MLXProvider(Provider):
         for key in RUNTIME_OPTIONS.get(self.config.type, ()):
             if key in self.config.options:
                 data[key] = self.config.options[key]
+        option_users = self.config.options.get("max_running_requests") \
+            if self.config.type == "freetoken-metal" else None
+        users, prefix_cache = self._serving_settings(self.config.type, option_users)
+        # The agent never reads these environment variables: the backend
+        # resolves them so both sides always agree.
+        data["prefix_cache"] = prefix_cache
+        if users is not None:
+            data["max_concurrent_users"] = users
+            if self.config.type == "freetoken-metal":
+                data["max_running_requests"] = users
         response = self._agent_request("POST", "/servers", json=data)
         self.server_id = response["id"]
         self.resource_info = response.get("resources")

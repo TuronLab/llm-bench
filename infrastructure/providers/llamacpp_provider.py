@@ -12,6 +12,7 @@ import httpx
 
 from infrastructure.providers.base import ModelInfo, Provider, ProviderError, ProviderStatus
 from infrastructure.providers.docker_runtime import DockerContainerRuntime
+from infrastructure.serving import llamacpp_context_size, serving_flags
 
 logger = logging.getLogger("benchlab.providers.llamacpp")
 
@@ -25,7 +26,8 @@ class LlamaCppProvider(Provider):
         model_path (str, required): host path to a GGUF model file.
         image (str): default "ghcr.io/ggerganov/llama.cpp:server".
         port (int): default 8080.
-        context_length (int): `--ctx-size`, default 4096.
+        context_length (int): tokens per concurrent user, default 4096. `--ctx-size`
+            is this value times `MAX_CONCURRENT_USERS` when that is set.
         gpu_layers (int): `--n-gpu-layers`, default 0 (CPU only).
         threads (int): `--threads`, optional.
         extra_args (list[str]): additional CLI flags.
@@ -45,17 +47,19 @@ class LlamaCppProvider(Provider):
     def start(self) -> None:
         self.status = ProviderStatus.STARTING
         opts = self.config.options
+        users, prefix_cache = self._serving_settings("llamacpp")
         model_dir = os.path.dirname(self._model_path)
         model_file = os.path.basename(self._model_path)
         cmd = [
             "--model", f"/models/{model_file}",
-            "--ctx-size", str(opts.get("context_length", 4096)),
+            "--ctx-size", str(llamacpp_context_size(int(opts.get("context_length", 4096)), users)),
             "--n-gpu-layers", str(opts.get("gpu_layers", 0)),
             "--port", str(self._port),
             "--host", "0.0.0.0",
         ]
         if opts.get("threads"):
             cmd.extend(["--threads", str(opts["threads"])])
+        cmd.extend(serving_flags("llamacpp", users, prefix_cache))
         cmd.extend(opts.get("extra_args", []))
 
         try:

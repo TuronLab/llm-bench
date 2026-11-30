@@ -62,6 +62,8 @@ def agent(monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(manager, "test-secret"))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("BENCHLAB_MLX_AGENT_TOKEN", "test-secret")
+    monkeypatch.delenv("MAX_CONCURRENT_USERS", raising=False)
+    monkeypatch.delenv("ENABLE_PREFIX_CACHE", raising=False)
     yield f"http://127.0.0.1:{server.server_port}", requests, manager
     server.shutdown()
     server.server_close()
@@ -82,11 +84,12 @@ def test_provider_lifecycle_and_streaming(agent, runtime):
     provider = MLXProvider(ProviderConfig(name="test", type=runtime, options=options))
     provider.start()
     provider.wait_until_ready(poll_interval=0.01)
-    expected = {"runtime": runtime, "model": "example", "extra_args": ["--some-option", "value"]}
+    expected = {"runtime": runtime, "model": "example", "extra_args": ["--some-option", "value"],
+                "prefix_cache": False}
     if runtime == "metal-llamacpp":
         expected.update(context_length=2048, gpu_layers=42, threads=4)
     if runtime == "freetoken-metal":
-        expected.update(context_length=2048, max_running_requests=4)
+        expected.update(context_length=2048, max_running_requests=4, max_concurrent_users=4)
     assert requests == [expected]
     assert provider.resource_info == {"cpu": "host"}
     assert "test-secret" not in provider.harness_model_args("example")
@@ -131,7 +134,9 @@ def test_metal_llamacpp_command_and_model_selection(tmp_path, monkeypatch):
     assert command[:9] == ["/bin/llama-server", "--model", str(model), "--alias", str(model),
                             "--ctx-size", "4096", "--n-gpu-layers", "999"]
     assert command[9:11] == ["--threads", "3"]
-    assert command[11:14] == ["--host", "127.0.0.1", "--port"]
+    # The prefix cache is off unless the request turns it on.
+    assert command[11:14] == ["--no-cache-prompt", "-cram", "0"]
+    assert command[14:17] == ["--host", "127.0.0.1", "--port"]
     assert response["runtime_version"] == "version: test"
     manager.close()
 
@@ -209,3 +214,107 @@ def test_freetoken_metal_rejects_invalid_requests(tmp_path, ftm_popen):
         with pytest.raises(ValueError, match="cannot override"):
             manager.start({"runtime": "freetoken-metal", "model": str(tmp_path), "extra_args": [flag, "x"]})
     ftm_popen.assert_not_called()
+
+
+@pytest.fixture
+def runtime_popen(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    import infrastructure.mlx_agent as native_agent
+
+    process = Mock()
+    process.poll.return_value = 0
+    popen = Mock(return_value=process)
+    monkeypatch.setattr(native_agent.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(native_agent.subprocess, "Popen", popen)
+    monkeypatch.setattr(native_agent.subprocess, "check_output", lambda *a, **k: "version: test\n")
+    monkeypatch.setattr(native_agent.importlib.metadata, "version", lambda _: "1.0")
+    monkeypatch.setattr(native_agent, "host_resources", lambda: {})
+    return popen
+
+
+def _started_command(popen, data):
+    manager = ServerManager()
+    manager.start(data)
+    manager.close()
+    return popen.call_args.args[0]
+
+
+def test_metal_llamacpp_scales_context_and_slots_with_concurrent_users(tmp_path, runtime_popen):
+    model = tmp_path / "model.gguf"
+    model.touch()
+    command = _started_command(runtime_popen, {
+        "runtime": "metal-llamacpp", "model": str(model), "context_length": 2048,
+        "max_concurrent_users": 50, "prefix_cache": True})
+    assert command[command.index("--ctx-size") + 1] == str(2048 * 50)
+    assert command[command.index("-np") + 1] == "50"
+    assert "-kvu" in command
+    assert "--no-cache-prompt" not in command
+
+
+def test_vllm_mlx_batches_for_every_user_and_disables_prefix_cache(runtime_popen):
+    command = _started_command(runtime_popen, {
+        "runtime": "vllm_mlx", "model": "org/model", "max_concurrent_users": 64})
+    assert "--continuous-batching" in command
+    for flag in ("--max-num-seqs", "--prefill-batch-size", "--completion-batch-size"):
+        assert command[command.index(flag) + 1] == "64"
+    assert "--disable-prefix-cache" in command
+
+
+def test_mlx_lm_decodes_every_user_and_shrinks_prompt_cache(runtime_popen):
+    command = _started_command(runtime_popen, {
+        "runtime": "mlx_lm", "model": "org/model", "max_concurrent_users": 64,
+        "extra_args": ["--prompt-cache-size", "8"]})
+    assert command[command.index("--decode-concurrency") + 1] == "64"
+    # extra_args come last, so an explicit user choice still wins.
+    assert command[-2:] == ["--prompt-cache-size", "8"]
+
+
+def test_agent_leaves_concurrency_untouched_when_not_requested(runtime_popen):
+    command = _started_command(runtime_popen, {"runtime": "mlx_lm", "model": "org/model"})
+    assert "--decode-concurrency" not in command
+    assert command[command.index("--prompt-cache-size") + 1] == "1"
+
+
+def test_agent_rejects_invalid_serving_settings(runtime_popen):
+    manager = ServerManager()
+    with pytest.raises(ValueError, match="max_concurrent_users"):
+        manager.start({"runtime": "mlx_lm", "model": "m", "max_concurrent_users": 0})
+    with pytest.raises(ValueError, match="prefix_cache"):
+        manager.start({"runtime": "mlx_lm", "model": "m", "prefix_cache": "yes"})
+    runtime_popen.assert_not_called()
+
+
+def test_provider_sends_environment_settings_to_the_agent(agent, monkeypatch):
+    url, requests, _ = agent
+    monkeypatch.setenv("MAX_CONCURRENT_USERS", "50")
+    monkeypatch.setenv("ENABLE_PREFIX_CACHE", "true")
+    provider = MLXProvider(ProviderConfig(name="t", type="freetoken-metal",
+                                          options={"model": "example", "agent_url": url,
+                                                   "max_running_requests": 2}))
+    provider.start()
+    assert requests[0]["max_concurrent_users"] == 50
+    assert requests[0]["max_running_requests"] == 50  # the environment wins over the option
+    assert requests[0]["prefix_cache"] is True
+    assert provider.serving_info == {"max_concurrent_users": 50, "prefix_cache": "enabled"}
+
+
+def test_provider_keeps_its_own_concurrency_option_when_the_environment_is_unset(agent, monkeypatch):
+    url, requests, _ = agent
+    monkeypatch.delenv("MAX_CONCURRENT_USERS", raising=False)
+    provider = MLXProvider(ProviderConfig(name="t", type="freetoken-metal",
+                                          options={"model": "example", "agent_url": url,
+                                                   "max_running_requests": 2}))
+    provider.start()
+    assert requests[0]["max_running_requests"] == 2
+    assert requests[0]["max_concurrent_users"] == 2
+    assert provider.serving_info["max_concurrent_users"] == 2
+
+
+def test_provider_reports_invalid_environment_values(agent, monkeypatch):
+    url, requests, _ = agent
+    monkeypatch.setenv("MAX_CONCURRENT_USERS", "many")
+    provider = MLXProvider(ProviderConfig(name="t", type="mlx_lm", options={"model": "x", "agent_url": url}))
+    with pytest.raises(ProviderError, match="MAX_CONCURRENT_USERS"):
+        provider.start()
+    assert requests == []

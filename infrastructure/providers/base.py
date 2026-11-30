@@ -21,6 +21,12 @@ import enum
 import time
 from typing import Any, Optional
 
+from infrastructure.serving import (
+    max_concurrent_users_from_env,
+    prefix_cache_from_env,
+    serving_metadata,
+)
+
 
 class ProviderStatus(str, enum.Enum):
     """Lifecycle state of a provider instance."""
@@ -85,6 +91,26 @@ class Provider(abc.ABC):
         self.config = config
         self.status: ProviderStatus = ProviderStatus.STOPPED
         self._last_error: Optional[str] = None
+        # Effective concurrency / prefix-cache settings, recorded with results.
+        self.serving_info: Optional[dict[str, Any]] = None
+
+    def _serving_settings(self, runtime: str, option_users: Optional[int] = None) -> tuple[Optional[int], bool]:
+        """Resolve ``MAX_CONCURRENT_USERS`` and ``ENABLE_PREFIX_CACHE`` for ``runtime``.
+
+        The environment variable wins when set; ``option_users`` is the
+        provider's own concurrency option, used only when it is unset. The
+        result is also stored in ``serving_info`` for the results table.
+        """
+        try:
+            env_users = max_concurrent_users_from_env()
+            prefix_cache = prefix_cache_from_env()
+        except ValueError as exc:
+            self.status = ProviderStatus.ERROR
+            self._last_error = str(exc)
+            raise ProviderError(str(exc)) from exc
+        users = env_users if env_users is not None else option_users
+        self.serving_info = serving_metadata(runtime, users, prefix_cache)
+        return users, prefix_cache
 
     # -- lifecycle -----------------------------------------------------
 

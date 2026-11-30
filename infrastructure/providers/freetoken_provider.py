@@ -15,6 +15,7 @@ import httpx
 from infrastructure.providers.base import ModelInfo, Provider, ProviderError, ProviderStatus
 from infrastructure.providers.docker_runtime import DockerContainerRuntime
 from infrastructure.providers.model_cache import host_models_dir, huggingface_cache_dir
+from infrastructure.serving import serving_flags
 
 DEFAULT_PORT = 1919
 DEFAULT_IMAGE = "benchlab-freetoken:0.2.3"
@@ -63,14 +64,7 @@ class FreeTokenProvider(Provider):
         ])
         if options.get("api_key"):
             command.extend(["--api-key", str(options["api_key"])])
-        for option, flag in {
-            "gpu": "--gpu",
-            "max_running_requests": "--max-running-requests",
-            "max_output_tokens": "--max-output-tokens",
-            "max_seq_len_override": "--max-seq-len-override",
-        }.items():
-            if options.get(option) is not None:
-                command.extend([flag, str(options[option])])
+        command.extend(self._option_flags())
         command.extend(str(value) for value in options.get("extra_args", []))
         self._log_file = tempfile.NamedTemporaryFile(
             mode="w",
@@ -93,6 +87,19 @@ class FreeTokenProvider(Provider):
             self.status = ProviderStatus.ERROR
             self._log_file.close()
             raise ProviderError(f"Could not launch FreeToken with '{command[0]}': {exc}") from exc
+
+    def _option_flags(self) -> list[str]:
+        """Flags for the declared options plus concurrency and prefix-cache settings."""
+        options = self.config.options
+        users, prefix_cache = self._serving_settings("freetoken", options.get("max_running_requests"))
+        values = {
+            "--gpu": options.get("gpu"),
+            "--max-running-requests": users,
+            "--max-output-tokens": options.get("max_output_tokens"),
+            "--max-seq-len-override": options.get("max_seq_len_override"),
+        }
+        flags = [part for flag, value in values.items() if value is not None for part in (flag, str(value))]
+        return flags + serving_flags("freetoken", users, prefix_cache)
 
     def _start_container(self) -> None:
         options = self.config.options
@@ -119,14 +126,7 @@ class FreeTokenProvider(Provider):
             "serve", "--model", model_path, "--served-model-name", self._model,
             "--host", "0.0.0.0", "--port", str(DEFAULT_PORT),
         ]
-        for option, flag in {
-            "gpu": "--gpu",
-            "max_running_requests": "--max-running-requests",
-            "max_output_tokens": "--max-output-tokens",
-            "max_seq_len_override": "--max-seq-len-override",
-        }.items():
-            if options.get(option) is not None:
-                command.extend([flag, str(options[option])])
+        command.extend(self._option_flags())
         command.extend(str(value) for value in options.get("extra_args", []))
         environment = {}
         if self.api_key():
