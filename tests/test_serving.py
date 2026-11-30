@@ -7,6 +7,7 @@ from infrastructure.serving import (
     max_concurrent_users_from_env,
     prefix_cache_from_env,
     serving_flags,
+    serving_metadata,
 )
 
 
@@ -76,3 +77,21 @@ def test_serving_flags(runtime, users, cache, expected):
 def test_llamacpp_context_is_multiplied_so_each_user_keeps_its_context():
     assert llamacpp_context_size(4096, None) == 4096
     assert llamacpp_context_size(4096, 50) == 4096 * 50
+
+
+@pytest.mark.parametrize("runtime,users,cache,expected", [
+    ("vllm", 64, False, {"max_concurrent_users": 64, "prefix_cache": "disabled"}),
+    ("vllm", None, True, {"max_concurrent_users": "provider default", "prefix_cache": "enabled"}),
+    ("mlx_lm", 64, False, {"max_concurrent_users": 64,
+                           "prefix_cache": "minimized (1 entry; cannot be fully disabled)"}),
+    ("freetoken-metal", 50, False, {"max_concurrent_users": 50,
+                                    "prefix_cache": "not configurable (no flag documented)"}),
+    ("freetoken-metal", 50, True, {"max_concurrent_users": 50, "prefix_cache": "enabled"}),
+])
+def test_serving_metadata(runtime, users, cache, expected):
+    assert serving_metadata(runtime, users, cache) == expected
+
+
+@pytest.mark.parametrize("runtime", ["ollama", "openai_compatible", "huggingface"])
+def test_serving_metadata_is_omitted_for_unmanaged_providers(runtime):
+    assert serving_metadata(runtime, 64, False) is None

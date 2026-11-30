@@ -93,6 +93,30 @@ def serving_flags(runtime: str, users: int | None, prefix_cache: bool) -> list[s
     return flags
 
 
+# Runtimes configured by the two settings; any other provider is left alone.
+MANAGED_RUNTIMES = ("llamacpp", "metal-llamacpp", "vllm", "freetoken", "freetoken-metal",
+                    "vllm_mlx", "mlx_lm")
+
+
+def serving_metadata(runtime: str, users: int | None, prefix_cache: bool) -> dict[str, object] | None:
+    """Effective settings to record with a result, or ``None`` if not managed.
+
+    Shown in the load-testing table so every row states how many users the
+    server could decode at once and whether prefill was cached.
+    """
+    if runtime not in MANAGED_RUNTIMES:
+        return None
+    if runtime == "freetoken-metal" and not prefix_cache:
+        cache = "not configurable (no flag documented)"
+    elif prefix_cache:
+        cache = "enabled"
+    elif runtime == "mlx_lm":
+        cache = "minimized (1 entry; cannot be fully disabled)"
+    else:
+        cache = "disabled"
+    return {"max_concurrent_users": users or "provider default", "prefix_cache": cache}
+
+
 def llamacpp_context_size(context_length: int, users: int | None) -> int:
     """``--ctx-size`` so each of ``users`` slots keeps ``context_length`` tokens.
 
