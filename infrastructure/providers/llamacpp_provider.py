@@ -28,6 +28,7 @@ class LlamaCppProvider(Provider):
         port (int): default 8080.
         context_length (int): tokens per concurrent user, default 4096. `--ctx-size`
             is this value times `MAX_CONCURRENT_USERS` when that is set.
+            `MAX_CONTEXT_LENGTH` overrides it.
         gpu_layers (int): `--n-gpu-layers`, default 0 (CPU only).
         threads (int): `--threads`, optional.
         extra_args (list[str]): additional CLI flags.
@@ -47,12 +48,13 @@ class LlamaCppProvider(Provider):
     def start(self) -> None:
         self.status = ProviderStatus.STARTING
         opts = self.config.options
-        users, prefix_cache = self._serving_settings("llamacpp")
+        users, prefix_cache, context = self._serving_settings(
+            "llamacpp", option_context=int(opts.get("context_length", 4096)))
         model_dir = os.path.dirname(self._model_path)
         model_file = os.path.basename(self._model_path)
         cmd = [
             "--model", f"/models/{model_file}",
-            "--ctx-size", str(llamacpp_context_size(int(opts.get("context_length", 4096)), users)),
+            "--ctx-size", str(llamacpp_context_size(context, users)),
             "--n-gpu-layers", str(opts.get("gpu_layers", 0)),
             "--port", str(self._port),
             "--host", "0.0.0.0",

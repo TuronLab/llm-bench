@@ -91,12 +91,13 @@ class FreeTokenProvider(Provider):
     def _option_flags(self) -> list[str]:
         """Flags for the declared options plus concurrency and prefix-cache settings."""
         options = self.config.options
-        users, prefix_cache = self._serving_settings("freetoken", options.get("max_running_requests"))
+        users, prefix_cache, context = self._serving_settings(
+            "freetoken", options.get("max_running_requests"), options.get("max_seq_len_override"))
         values = {
             "--gpu": options.get("gpu"),
             "--max-running-requests": users,
             "--max-output-tokens": options.get("max_output_tokens"),
-            "--max-seq-len-override": options.get("max_seq_len_override"),
+            "--max-seq-len-override": context,
         }
         flags = [part for flag, value in values.items() if value is not None for part in (flag, str(value))]
         return flags + serving_flags("freetoken", users, prefix_cache)

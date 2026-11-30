@@ -49,7 +49,7 @@ class VLLMProvider(Provider):
     def start(self) -> None:
         self.status = ProviderStatus.STARTING
         opts = self.config.options
-        users, prefix_cache = self._serving_settings("vllm")
+        users, prefix_cache, context = self._serving_settings("vllm")
         cmd = [
             "--model", self._model,
             "--tensor-parallel-size", str(opts.get("tensor_parallel_size", 1)),
@@ -60,7 +60,7 @@ class VLLMProvider(Provider):
         ]
         if opts.get("revision"):
             cmd.extend(["--revision", str(opts["revision"])])
-        cmd.extend(serving_flags("vllm", users, prefix_cache))
+        cmd.extend(serving_flags("vllm", users, prefix_cache, context))
         cmd.extend(opts.get("extra_args", []))
 
         env = {}

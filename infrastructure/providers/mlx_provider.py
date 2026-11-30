@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 
 from infrastructure.providers.base import ModelInfo, Provider, ProviderError, ProviderStatus
+from infrastructure.serving import freetoken_metal_kv_tokens
 
 
 # Options forwarded to the macOS agent, besides ``model`` and ``extra_args``.
@@ -70,16 +71,26 @@ class MLXProvider(Provider):
         for key in RUNTIME_OPTIONS.get(self.config.type, ()):
             if key in self.config.options:
                 data[key] = self.config.options[key]
-        option_users = self.config.options.get("max_running_requests") \
-            if self.config.type == "freetoken-metal" else None
-        users, prefix_cache = self._serving_settings(self.config.type, option_users)
-        # The agent never reads these environment variables: the backend
+        options = self.config.options
+        is_ftm = self.config.type == "freetoken-metal"
+        users, prefix_cache, context = self._serving_settings(
+            self.config.type,
+            option_users=options.get("max_running_requests") if is_ftm else None,
+            option_context=int(options.get("context_length", 4096))
+            if self.config.type == "metal-llamacpp" else None,
+        )
+        # The agent never reads the serving environment variables: the backend
         # resolves them so both sides always agree.
         data["prefix_cache"] = prefix_cache
         if users is not None:
             data["max_concurrent_users"] = users
-            if self.config.type == "freetoken-metal":
+            if is_ftm:
                 data["max_running_requests"] = users
+        if context is not None:
+            if self.config.type == "metal-llamacpp":
+                data["context_length"] = context  # per user; the agent scales it by users
+            elif is_ftm:
+                data["context_length"] = freetoken_metal_kv_tokens(context, users)
         response = self._agent_request("POST", "/servers", json=data)
         self.server_id = response["id"]
         self.resource_info = response.get("resources")

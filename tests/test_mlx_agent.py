@@ -64,6 +64,7 @@ def agent(monkeypatch):
     monkeypatch.setenv("BENCHLAB_MLX_AGENT_TOKEN", "test-secret")
     monkeypatch.delenv("MAX_CONCURRENT_USERS", raising=False)
     monkeypatch.delenv("ENABLE_PREFIX_CACHE", raising=False)
+    monkeypatch.delenv("MAX_CONTEXT_LENGTH", raising=False)
     yield f"http://127.0.0.1:{server.server_port}", requests, manager
     server.shutdown()
     server.server_close()
@@ -296,7 +297,8 @@ def test_provider_sends_environment_settings_to_the_agent(agent, monkeypatch):
     assert requests[0]["max_concurrent_users"] == 50
     assert requests[0]["max_running_requests"] == 50  # the environment wins over the option
     assert requests[0]["prefix_cache"] is True
-    assert provider.serving_info == {"max_concurrent_users": 50, "prefix_cache": "enabled"}
+    assert provider.serving_info == {"max_concurrent_users": 50,
+                                     "max_context_length": "provider default", "prefix_cache": "enabled"}
 
 
 def test_provider_keeps_its_own_concurrency_option_when_the_environment_is_unset(agent, monkeypatch):
@@ -318,3 +320,19 @@ def test_provider_reports_invalid_environment_values(agent, monkeypatch):
     with pytest.raises(ProviderError, match="MAX_CONCURRENT_USERS"):
         provider.start()
     assert requests == []
+
+
+def test_provider_turns_the_context_variable_into_agent_kv_sizes(agent, monkeypatch):
+    url, requests, _ = agent
+    monkeypatch.setenv("MAX_CONTEXT_LENGTH", "4096")
+    monkeypatch.setenv("MAX_CONCURRENT_USERS", "50")
+    for runtime, options in (("freetoken-metal", {"model": "example"}),
+                             ("metal-llamacpp", {"model_path": "/m/model.gguf", "context_length": 1024}),
+                             ("mlx_lm", {"model": "example"})):
+        provider = MLXProvider(ProviderConfig(name="t", type=runtime, options={**options, "agent_url": url}))
+        provider.start()
+    ftm, metal, mlx = requests
+    assert ftm["context_length"] == 4096 * 50  # total KV tokens: every user keeps its context
+    assert metal["context_length"] == 4096  # per user; the agent multiplies by users
+    assert "context_length" not in mlx
+    assert provider.serving_info["max_context_length"] == "not configurable (no context flag)"

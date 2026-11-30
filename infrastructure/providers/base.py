@@ -19,10 +19,11 @@ import abc
 import dataclasses
 import enum
 import time
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from infrastructure.serving import (
     max_concurrent_users_from_env,
+    max_context_length_from_env,
     prefix_cache_from_env,
     serving_metadata,
 )
@@ -40,6 +41,14 @@ class ProviderStatus(str, enum.Enum):
 
 class ProviderError(RuntimeError):
     """Raised when a provider fails to start, stop, or respond."""
+
+
+class ServingSettings(NamedTuple):
+    """Effective concurrency, prefix-cache and per-user context settings."""
+
+    users: Optional[int]
+    prefix_cache: bool
+    context_length: Optional[int]
 
 
 @dataclasses.dataclass
@@ -94,23 +103,28 @@ class Provider(abc.ABC):
         # Effective concurrency / prefix-cache settings, recorded with results.
         self.serving_info: Optional[dict[str, Any]] = None
 
-    def _serving_settings(self, runtime: str, option_users: Optional[int] = None) -> tuple[Optional[int], bool]:
-        """Resolve ``MAX_CONCURRENT_USERS`` and ``ENABLE_PREFIX_CACHE`` for ``runtime``.
+    def _serving_settings(self, runtime: str, option_users: Optional[int] = None,
+                          option_context: Optional[int] = None) -> ServingSettings:
+        """Resolve the serving environment variables for ``runtime``.
 
-        The environment variable wins when set; ``option_users`` is the
-        provider's own concurrency option, used only when it is unset. The
-        result is also stored in ``serving_info`` for the results table.
+        ``MAX_CONCURRENT_USERS``, ``ENABLE_PREFIX_CACHE`` and
+        ``MAX_CONTEXT_LENGTH`` win when set; ``option_users`` and
+        ``option_context`` are the provider's own options, used only when the
+        matching variable is unset. The result is also stored in
+        ``serving_info`` for the results table.
         """
         try:
             env_users = max_concurrent_users_from_env()
+            env_context = max_context_length_from_env()
             prefix_cache = prefix_cache_from_env()
         except ValueError as exc:
             self.status = ProviderStatus.ERROR
             self._last_error = str(exc)
             raise ProviderError(str(exc)) from exc
         users = env_users if env_users is not None else option_users
-        self.serving_info = serving_metadata(runtime, users, prefix_cache)
-        return users, prefix_cache
+        context = env_context if env_context is not None else option_context
+        self.serving_info = serving_metadata(runtime, users, prefix_cache, context)
+        return ServingSettings(users, prefix_cache, context)
 
     # -- lifecycle -----------------------------------------------------
 

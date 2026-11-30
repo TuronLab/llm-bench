@@ -16,6 +16,7 @@ def isolated_runtime(monkeypatch):
     """No Docker daemon and no ambient serving settings."""
     monkeypatch.delenv("MAX_CONCURRENT_USERS", raising=False)
     monkeypatch.delenv("ENABLE_PREFIX_CACHE", raising=False)
+    monkeypatch.delenv("MAX_CONTEXT_LENGTH", raising=False)
     for module in (freetoken_provider, llamacpp_provider, vllm_provider):
         monkeypatch.setattr(module, "DockerContainerRuntime", Mock)
 
@@ -45,7 +46,8 @@ def test_llamacpp_defaults_disable_the_prompt_cache_without_changing_concurrency
     assert command[command.index("--ctx-size") + 1] == "4096"
     assert "-np" not in command
     assert command[-3:] == ["--no-cache-prompt", "-cram", "0"]
-    assert provider.serving_info == {"max_concurrent_users": "provider default", "prefix_cache": "disabled"}
+    assert provider.serving_info == {"max_concurrent_users": "provider default",
+                                     "max_context_length": 4096, "prefix_cache": "disabled"}
 
 
 def test_llamacpp_serves_every_user_with_its_own_context(monkeypatch):
@@ -57,7 +59,8 @@ def test_llamacpp_serves_every_user_with_its_own_context(monkeypatch):
     assert command[command.index("-np") + 1] == "50"
     assert "-kvu" in command
     assert "--no-cache-prompt" not in command
-    assert provider.serving_info == {"max_concurrent_users": 50, "prefix_cache": "enabled"}
+    assert provider.serving_info == {"max_concurrent_users": 50,
+                                     "max_context_length": 2048, "prefix_cache": "enabled"}
 
 
 def test_vllm_sets_sequences_and_disables_prefix_caching(monkeypatch):
@@ -104,5 +107,50 @@ def test_invalid_environment_fails_before_launching_anything(monkeypatch):
     monkeypatch.setenv("ENABLE_PREFIX_CACHE", "maybe")
     provider = _vllm()
     with pytest.raises(ProviderError, match="ENABLE_PREFIX_CACHE"):
+        provider.start()
+    provider._runtime.run.assert_not_called()
+
+
+def test_llamacpp_context_variable_overrides_the_option(monkeypatch):
+    monkeypatch.setenv("MAX_CONTEXT_LENGTH", "8192")
+    monkeypatch.setenv("MAX_CONCURRENT_USERS", "4")
+    provider = _llamacpp(context_length=2048)
+    command = _launch(provider)
+    assert command[command.index("--ctx-size") + 1] == str(8192 * 4)
+    assert provider.serving_info["max_context_length"] == 8192
+
+
+def test_vllm_limits_the_context_window(monkeypatch):
+    monkeypatch.setenv("MAX_CONTEXT_LENGTH", "65536")
+    provider = _vllm()
+    command = _launch(provider)
+    assert command[command.index("--max-model-len") + 1] == "65536"
+    assert provider.serving_info["max_context_length"] == 65536
+
+
+def test_vllm_does_not_limit_the_context_by_default():
+    provider = _vllm()
+    assert "--max-model-len" not in _launch(provider)
+    assert provider.serving_info["max_context_length"] == "provider default"
+
+
+def test_freetoken_context_variable_overrides_its_option(monkeypatch):
+    monkeypatch.setenv("MAX_CONTEXT_LENGTH", "32768")
+    command = _launch(_freetoken(max_seq_len_override=4096))
+    assert command[command.index("--max-seq-len-override") + 1] == "32768"
+    assert command.count("--max-seq-len-override") == 1
+
+
+def test_freetoken_keeps_its_context_option_when_the_variable_is_unset():
+    provider = _freetoken(max_seq_len_override=4096)
+    command = _launch(provider)
+    assert command[command.index("--max-seq-len-override") + 1] == "4096"
+    assert provider.serving_info["max_context_length"] == 4096
+
+
+def test_invalid_context_variable_fails_before_launching(monkeypatch):
+    monkeypatch.setenv("MAX_CONTEXT_LENGTH", "64k")
+    provider = _vllm()
+    with pytest.raises(ProviderError, match="MAX_CONTEXT_LENGTH"):
         provider.start()
     provider._runtime.run.assert_not_called()
