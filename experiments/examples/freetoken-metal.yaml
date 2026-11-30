@@ -1,0 +1,22 @@
+name: freetoken-metal-smoke
+description: "FreeToken-metal load test on Apple Silicon (served by the native macOS agent)."
+providers:
+  - type: freetoken-metal
+    options:
+      # Requests decoded together. ftm defaults to 1, so raise it to at least
+      # the largest value in load_testing.concurrent_users.
+      max_running_requests: 2
+      # context_length: 65536       # KV cache tokens (ftm --num-token)
+      # extra_args: ["--moe-strategy", "offload"]
+models:
+  # An MLX checkpoint: a Hugging Face ID (downloaded into the shared cache)
+  # or an absolute checkpoint directory on the Mac.
+  - mlx-community/Qwen3.6-35B-A3B-4bit
+benchmarks: []
+load_testing:
+  concurrent_users: [1, 2]
+  modes:
+    - name: load
+      input: "Explain what an LLM is in a short paragraph."
+  max_output_tokens: 64
+  requests_per_user: 1

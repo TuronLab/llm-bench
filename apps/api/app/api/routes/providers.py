@@ -29,6 +29,12 @@ PROVIDER_CONFIG_SCHEMAS: dict[str, list[dict]] = {
         {"key": "gpu_layers", "label": "GPU Layers", "type": "integer", "default": 999},
         {"key": "threads", "label": "CPU Threads", "type": "integer"},
     ],
+    "freetoken-metal": [
+        {"key": "agent_url", "label": "macOS agent URL", "type": "string"},
+        {"key": "model", "label": "Checkpoint directory or MLX model ID", "type": "string", "required": True},
+        {"key": "max_running_requests", "label": "Max Running Requests", "type": "integer", "default": 1},
+        {"key": "context_length", "label": "KV cache tokens", "type": "integer"},
+    ],
     "freetoken": [
         {"key": "model", "label": "Model", "type": "string", "required": True},
         {"key": "manage", "label": "Launch FreeToken", "type": "boolean", "default": True},
@@ -103,7 +109,8 @@ def list_models(provider_type: str, request: Request, name: str = "probe"):
     ...) are passed as query parameters and forwarded verbatim into the
     provider's options.
     """
-    if provider_type in ("freetoken", "vllm", "llamacpp", "mlx_lm", "vllm_mlx", "metal-llamacpp"):
+    if provider_type in ("freetoken", "vllm", "llamacpp", "mlx_lm", "vllm_mlx",
+                         "metal-llamacpp", "freetoken-metal"):
         raise HTTPException(
             status_code=400,
             detail=(

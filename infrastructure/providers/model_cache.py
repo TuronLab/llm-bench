@@ -9,7 +9,7 @@ from pathlib import Path
 
 logger = logging.getLogger("benchlab.providers.model_cache")
 
-HF_PROVIDER_TYPES = {"vllm", "freetoken", "huggingface", "mlx_lm", "vllm_mlx"}
+HF_PROVIDER_TYPES = {"vllm", "freetoken", "huggingface", "mlx_lm", "vllm_mlx", "freetoken-metal"}
 
 
 def local_models_dir() -> Path:
@@ -62,7 +62,7 @@ def prepare_huggingface_model(provider_type: str, model: str, options: dict) -> 
     if custom_cache and Path(custom_cache) != host_root / "huggingface":
         logger.info("Using provider-specific cache; %s will prepare %s itself", provider_type, model)
         return False
-    if provider_type in {"mlx_lm", "vllm_mlx"}:
+    if provider_type in {"mlx_lm", "vllm_mlx", "freetoken-metal"}:
         import httpx
         from urllib.parse import urlsplit
 

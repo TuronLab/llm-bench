@@ -13,8 +13,8 @@ Ollama models before scheduling experiment jobs. A failed download fails the
 affected model's jobs while other models can continue. Managed Ollama models
 are also warmed up before each job so their initial load is outside the test.
 
-Hugging Face, vLLM, managed FreeToken and the local MLX agent can reuse the same
-Hugging Face cache. A cache entry is reusable only when the repository, revision
+Hugging Face, vLLM, managed FreeToken and the local macOS agent (mlx-lm, vllm-mlx
+and FreeToken-metal) can reuse the same Hugging Face cache. A cache entry is reusable only when the repository, revision
 and files are compatible. MLX weights, GGUF files, and Ollama's model store are
 different formats; they cannot be substituted for one another automatically.
 llama.cpp providers require a local GGUF path. External APIs, external Ollama,
@@ -75,7 +75,7 @@ Remove `limit` for a final score. Use a small `limit` only for a smoke test, and
 
 ### FreeToken
 
-On Linux x86_64 with an NVIDIA GPU, driver r580+ and NVIDIA Container Toolkit,
+For Apple Silicon, see [FreeToken-metal](#freetoken-metal). On Linux x86_64 with an NVIDIA GPU, driver r580+ and NVIDIA Container Toolkit,
 the backend builds the FreeToken image on first use and starts one container per
 model. Downloaded Hugging Face models are kept in a Docker volume. Set
 `host_models_dir` to use a host cache, or provide an absolute host path in
@@ -100,8 +100,9 @@ experiment run <experiment.yaml>`.
 
 ### MLX on Apple Silicon
 
-The native agent launches and stops `mlx-lm`, `vllm-mlx`, or a Metal-enabled
-`llama-server` for each model. On an Apple Silicon Mac, create a separate
+The native agent launches and stops `mlx-lm`, `vllm-mlx`, a Metal-enabled
+`llama-server`, or [FreeToken-metal](https://github.com/FlashML-org/FreeToken-metal)
+(`ftm`) for each model. On an Apple Silicon Mac, create a separate
 environment and install the MLX runtimes you need (vllm-mlx also installs a
 compatible mlx-lm):
 
@@ -138,6 +139,85 @@ to be reused. Local model paths are unchanged.
 
 For `metal-llamacpp`, install a Metal-enabled llama.cpp on the Mac (for example,
 `brew install llama.cpp`) and ensure `llama-server` is in the agent's `PATH`.
+
+#### How the macOS infrastructure works
+
+Docker Desktop containers cannot reach the Mac GPU, so the backend never runs
+these models itself. The native agent (`infrastructure/mlx_agent.py`) is the
+only process that does:
+
+1. The backend's `MLXProvider` sends `POST /servers` (bearer token
+   `BENCHLAB_MLX_AGENT_TOKEN`) with the runtime, model and options.
+2. The agent finds a free local port, starts the runtime bound to `127.0.0.1`
+   in its own process group, and returns a server id plus host resources and
+   the runtime version.
+3. The provider polls `/servers/<id>` until the process is alive and the server
+   answers `/v1/models`, then sends a one-token chat request so lazy model
+   loading happens outside any timed test.
+4. Benchmarks and load tests talk to `/servers/<id>/v1/...` on the agent, which
+   streams requests to the model server. The agent strips the bearer token
+   before forwarding.
+5. `/servers/<id>/memory` reports the macOS physical footprint of the server's
+   process group (unified memory), and `DELETE /servers/<id>` terminates the
+   group. One server runs per model, so each model is loaded and stopped in turn.
+
+#### FreeToken-metal
+
+`type: freetoken-metal` runs `ftm serve`, the Apple Silicon port of FreeToken
+built on MLX and Metal. It needs macOS 15 or later, and Python 3.11 to 3.13.
+Install it so that `ftm` is in the agent's `PATH`, for example in the
+agent's environment or as a tool:
+
+```bash
+uv pip install --python .mlx-venv/bin/python freetoken-metal
+# or: uv tool install --python 3.13 freetoken-metal   (links ftm into ~/.local/bin)
+```
+
+If it conflicts with the MLX packages installed in the agent's environment, put
+FreeToken-metal in its own environment and add that environment's `bin`
+directory to the agent's `PATH`.
+
+`model` selects an MLX-format checkpoint (see its
+[supported models](https://github.com/FlashML-org/FreeToken-metal/blob/main/docs/models.md)):
+
+- an absolute path to a checkpoint directory on the Mac. `ftm` only serves local
+  directories; GGUF is not supported.
+- or a Hugging Face ID such as `mlx-community/Qwen3.6-35B-A3B-4bit`. The API
+  downloads it into the shared cache before the experiment starts, and the agent
+  resolves it to the cached snapshot (`refs/main`, else the newest). If the
+  agent uses a different cache or runs remotely, download the model there first
+  or use a directory; a missing model fails with a clear error and `ftm` never
+  downloads it itself.
+
+Options (all optional):
+
+| Option | Effect |
+| --- | --- |
+| `max_running_requests` | Requests decoded together (`--max-running-requests`). `ftm` defaults to **1**, so extra concurrent users only queue. Set it to at least the highest `load_testing.concurrent_users` value. |
+| `context_length` | KV cache capacity in tokens (`--num-token`). Defaults to what memory holds. |
+| `extra_args` | Other `ftm serve` flags, such as `--moe-strategy offload`, `--memory-ratio` or `--text-model-only`. |
+| `vision_models` | Model IDs to treat as vision-capable for image load tests, if `/v1/models` does not advertise it. |
+| `agent_url`, `ready_timeout_seconds` | As for the other agent runtimes. |
+
+`--host`, `--port`, `--model`, `--model-path`, `--served-model-name` and
+`--api-key` are managed by the agent and rejected in `extra_args`. Authentication
+is handled by the agent's token, and `FTMETAL_API_KEY` is removed from the
+server's environment. For MoE models larger than memory, `ftm` reads experts
+from the SSD, so keep the checkpoint on the internal disk. If you run `ftm pack`
+to speed this up, do it on a checkpoint directory, not inside the Hugging Face cache.
+
+```yaml
+providers:
+  - type: freetoken-metal
+    options:
+      max_running_requests: 2
+models:
+  - mlx-community/Qwen3.6-35B-A3B-4bit
+```
+
+See [`freetoken-metal.yaml`](../experiments/examples/freetoken-metal.yaml).
+This runtime is separate from `type: freetoken`, which requires Linux, NVIDIA and
+Docker. Result metadata records the runtime version reported by `ftm --version`.
 The agent itself uses only the Python standard library, so MLX packages are not
 required for this provider. Export the token as shown above and run
 `python3 -m infrastructure.mlx_agent` from the project root. Then use an

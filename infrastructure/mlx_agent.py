@@ -21,6 +21,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 
+RUNTIMES = ("mlx_lm", "vllm_mlx", "metal-llamacpp", "freetoken-metal")
+# Runtimes whose executable reports its version with ``--version``.
+VERSION_FLAG_RUNTIMES = ("metal-llamacpp", "freetoken-metal")
+
+
 class _RUsageV0(ctypes.Structure):
     _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [
         (name, ctypes.c_uint64) for name in (
@@ -76,6 +81,39 @@ def agent_hf_cache_dir():
     return os.path.abspath(os.path.expanduser(cache))
 
 
+def resolve_checkpoint_dir(model):
+    """Return a local checkpoint directory for an absolute path or cached Hugging Face ID."""
+    if os.path.isabs(model):
+        if not os.path.isdir(model):
+            raise ValueError("freetoken-metal requires a checkpoint directory; the path is not a directory")
+        return model
+    if model.count("/") != 1 or model.startswith((".", "~")):
+        raise ValueError("freetoken-metal requires an absolute checkpoint directory or a Hugging Face ID")
+    repo = os.path.join(agent_hf_cache_dir(), "models--" + model.replace("/", "--"))
+    snapshots = os.path.join(repo, "snapshots")
+    revision = None
+    try:
+        with open(os.path.join(repo, "refs", "main"), encoding="utf-8") as ref:
+            revision = ref.read().strip()
+    except OSError:
+        pass
+    if revision and os.path.isdir(os.path.join(snapshots, revision)):
+        return os.path.join(snapshots, revision)
+    candidates = [os.path.join(snapshots, name) for name in os.listdir(snapshots)] \
+        if os.path.isdir(snapshots) else []
+    candidates = [path for path in candidates if os.path.isfile(os.path.join(path, "config.json"))]
+    if not candidates:
+        raise ValueError(f"{model} is not in the agent's Hugging Face cache ({agent_hf_cache_dir()}); "
+                         "download it first or use an absolute checkpoint directory")
+    return max(candidates, key=os.path.getmtime)
+
+
+def positive_int(value, name):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
 class ServerManager:
     def __init__(self):
         self.servers = {}
@@ -83,7 +121,7 @@ class ServerManager:
 
     def start(self, data):
         runtime, model, extra = data.get("runtime"), data.get("model"), data.get("extra_args", [])
-        if runtime not in ("mlx_lm", "vllm_mlx", "metal-llamacpp") or not isinstance(model, str) or not model.strip():
+        if runtime not in RUNTIMES or not isinstance(model, str) or not model.strip():
             raise ValueError("A supported runtime and a non-empty model are required")
         if not isinstance(extra, list) or not all(isinstance(arg, str) for arg in extra):
             raise ValueError("extra_args must be a list of strings")
@@ -91,10 +129,13 @@ class ServerManager:
         if runtime == "metal-llamacpp":
             reserved |= {"-m", "--alias", "-a", "-hf", "-hfr", "--hf-repo", "-hff", "--hf-file",
                          "-mu", "--model-url", "--models-dir", "--models-preset"}
+        if runtime == "freetoken-metal":
+            # The proxy does not forward credentials, and ftm would pick this up from the environment.
+            reserved |= {"--model-path", "--api-key"}
         if any(arg.split("=", 1)[0] in reserved for arg in extra):
             raise ValueError("extra_args cannot override the model, host, port, or served name")
         executable = {"mlx_lm": "mlx_lm.server", "vllm_mlx": "vllm-mlx",
-                      "metal-llamacpp": "llama-server"}[runtime]
+                      "metal-llamacpp": "llama-server", "freetoken-metal": "ftm"}[runtime]
         command = shutil.which(executable)
         if not command:
             raise ValueError(f"{executable} not found; install the runtime in the agent environment")
@@ -109,6 +150,14 @@ class ServerManager:
                     "--n-gpu-layers", str(data.get("gpu_layers", 999))]
             if data.get("threads") is not None:
                 args += ["--threads", str(data["threads"])]
+        elif runtime == "freetoken-metal":
+            args = [command, "serve", "--model", resolve_checkpoint_dir(model),
+                    "--served-model-name", model]
+            if data.get("max_running_requests") is not None:
+                args += ["--max-running-requests", str(positive_int(data["max_running_requests"],
+                                                                    "max_running_requests"))]
+            if data.get("context_length") is not None:
+                args += ["--num-token", str(positive_int(data["context_length"], "context_length"))]
         else:
             args = ([command, "--model", model] if runtime == "mlx_lm" else
                     [command, "serve", model, "--served-model-name", model])
@@ -117,6 +166,7 @@ class ServerManager:
         try:
             env = os.environ.copy()
             env["HF_HUB_CACHE"] = agent_hf_cache_dir()
+            env.pop("FTMETAL_API_KEY", None)
             process = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT,
                                        start_new_session=True, env=env)
         except OSError:
@@ -128,7 +178,7 @@ class ServerManager:
         try:
             version = (subprocess.check_output([command, "--version"], text=True, timeout=5,
                                                stderr=subprocess.STDOUT).splitlines()[0]
-                       if runtime == "metal-llamacpp" else
+                       if runtime in VERSION_FLAG_RUNTIMES else
                        importlib.metadata.version("mlx-lm" if runtime == "mlx_lm" else "vllm-mlx"))
         except (importlib.metadata.PackageNotFoundError, OSError, subprocess.SubprocessError, IndexError):
             version = None

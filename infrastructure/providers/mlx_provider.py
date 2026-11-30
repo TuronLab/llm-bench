@@ -11,6 +11,13 @@ import httpx
 from infrastructure.providers.base import ModelInfo, Provider, ProviderError, ProviderStatus
 
 
+# Options forwarded to the macOS agent, besides ``model`` and ``extra_args``.
+RUNTIME_OPTIONS = {
+    "metal-llamacpp": ("context_length", "gpu_layers", "threads"),
+    "freetoken-metal": ("context_length", "max_running_requests"),
+}
+
+
 class MLXProvider(Provider):
     def __init__(self, config):
         super().__init__(config)
@@ -60,10 +67,9 @@ class MLXProvider(Provider):
             "model": self.model,
             "extra_args": self.config.options.get("extra_args", []),
         }
-        if self.config.type == "metal-llamacpp":
-            for key in ("context_length", "gpu_layers", "threads"):
-                if key in self.config.options:
-                    data[key] = self.config.options[key]
+        for key in RUNTIME_OPTIONS.get(self.config.type, ()):
+            if key in self.config.options:
+                data[key] = self.config.options[key]
         response = self._agent_request("POST", "/servers", json=data)
         self.server_id = response["id"]
         self.resource_info = response.get("resources")
