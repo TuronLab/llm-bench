@@ -58,6 +58,9 @@ def run_load_testing_test(
     }
     if getattr(provider, "runtime_version", None):
         extra_conf["runtime_version"] = provider.runtime_version
+    # How many users the server could decode at once and whether prefill was
+    # cached: without this a queued or cache-assisted run looks like any other.
+    extra_conf.update(getattr(provider, "serving_info", None) or {})
     if mode.image:
         extra_conf["image"] = mode.image
     if configured_generation:

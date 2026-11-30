@@ -149,3 +149,27 @@ def test_compatible_vision_mode_streams_the_standard_metrics(fake_server):
     content = _FakeOpenAIHandler.requests[0]["messages"][0]["content"]
     assert content[0] == {"type": "text", "text": "Describe this image."}
     assert content[1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+def test_result_metadata_records_the_serving_settings(fake_server):
+    provider = _FakeProvider(fake_server, vision_capable=True)
+    provider.serving_info = {"max_concurrent_users": 50, "prefix_cache": "disabled"}
+    config = LoadTestingConfig(
+        concurrent_users=[1], modes=[LoadTestingModeConfig(name="load", input="Hello")]
+    )
+
+    result = run_load_testing_test(provider, "fake-vision", config, 1, config.modes[0])
+
+    assert result.metadata["extra_conf"]["max_concurrent_users"] == 50
+    assert result.metadata["extra_conf"]["prefix_cache"] == "disabled"
+
+
+def test_result_metadata_omits_serving_settings_for_unmanaged_providers(fake_server):
+    provider = _FakeProvider(fake_server, vision_capable=True)
+    config = LoadTestingConfig(
+        concurrent_users=[1], modes=[LoadTestingModeConfig(name="load", input="Hello")]
+    )
+
+    result = run_load_testing_test(provider, "fake-vision", config, 1, config.modes[0])
+
+    assert "max_concurrent_users" not in result.metadata["extra_conf"]
