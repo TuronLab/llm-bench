@@ -146,14 +146,19 @@ OpenAI-compatible text and `image_url` content array.
 For each successful request, the runner records:
 
 - **TTFT (time to first token):** time from sending the request until the first
-  non-empty streamed content delta arrives. This includes provider queueing and
-  prompt-processing time.
+  token arrives, including provider queueing and prompt-processing time. Two
+  values are kept: the *reasoning* TTFT, for the first non-empty reasoning or
+  content delta, and the *perceived* TTFT, for the first non-empty content
+  delta, which is when the user starts seeing the answer. A request that only
+  produced reasoning (for example because `max_tokens` ran out while thinking)
+  has a reasoning TTFT but no perceived one.
 - **Latency:** time from sending the request until the stream finishes. It
   includes TTFT, queueing, and generation.
 - **Output tokens:** reported completion tokens, or the fallback estimate.
-- **Perceived output speed:** output tokens divided by the time from the first
-  token until the stream finishes. It measures generation speed after the user
-  has started receiving output; it does not include TTFT.
+- **Output speed:** output tokens divided by the time from the first generated
+  token until the stream finishes. It does not include TTFT. Reasoning tokens
+  count as output, so the clock starts at the first reasoning token when the
+  server streams it separately.
 
 Requests that raise an HTTP, JSON, or value error are recorded as failed. They
 contribute to the request and error counts, but not to successful-request
@@ -169,9 +174,18 @@ level:
 - `error_rate`: `failed_requests / requests`.
 - `wall_time_seconds`: time from starting the burst measurement until all
   submitted tasks have completed.
-- `ttft_mean_seconds`: arithmetic mean of successful-request TTFT values.
-- `ttft_p50_seconds` and `ttft_p95_seconds`: the median and 95th percentile of
-  successful-request TTFT values.
+- `ttft_mean_seconds`, `ttft_p50_seconds` and `ttft_p95_seconds`: mean, median
+  and 95th percentile of the **perceived** TTFT, the time to the first visible
+  answer token (`delta.content`). Shown as *TTFT (perceived)*.
+- `ttft_reasoning_mean_seconds`, `ttft_reasoning_p50_seconds` and
+  `ttft_reasoning_p95_seconds`: the same statistics for the time to the first
+  generated token of any kind, including reasoning streamed in
+  `delta.reasoning_content` or `delta.reasoning`. Shown as *TTFT (reasoning)*.
+  Results stored before this metric existed do not have it.
+- `reasoning_separated`: whether any request streamed reasoning separately from
+  the answer. When it is `false` both TTFTs are equal, either because the model
+  does not reason or because the reasoning arrives inside `content` (for example
+  with llama.cpp `--reasoning-format none`).
 - `latency_mean_seconds`, `latency_p50_seconds`, and `latency_p95_seconds`:
   mean, median, and 95th percentile of successful-request total latencies.
 - `output_tokens`: sum of output tokens from successful requests.
@@ -180,7 +194,8 @@ level:
   TTFT, and generation, but individual TTFT values are not summed because
   requests may overlap or wait while another request is generating.
 - `perceived_tokens_per_second_mean`: arithmetic mean of each successful
-  request's perceived output speed.
+  request's output speed, measured from its first generated token (reasoning
+  included) to the end of the stream.
 - `perceived_tokens_per_second_p50`: median of those per-request speeds.
 
 The aggregate throughput and perceived speed answer different questions:

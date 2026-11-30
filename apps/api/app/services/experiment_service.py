@@ -689,7 +689,8 @@ def _write_load_testing_log(job: JobRecord, result) -> None:
             f"Load testing mode: {result.mode}",
             "Completed",
             f"Requests: {result.metrics.get('successful_requests')}/{result.metrics.get('requests')}",
-            f"TTFT p50: {result.metrics.get('ttft_p50_seconds')}",
+            f"TTFT (reasoning) p50: {result.metrics.get('ttft_reasoning_p50_seconds')}",
+            f"TTFT (perceived) p50: {result.metrics.get('ttft_p50_seconds')}",
             f"Output tok/s: {result.metrics.get('output_tokens_per_second')}",
         ]
     log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
