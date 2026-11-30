@@ -34,6 +34,8 @@ function MetricHelp() {
       <dt>Errors</dt><dd>Failed requests relative to the total, displayed as failed/total.</dd>
       <dt>Memory avg / peak / p95 / delta</dt><dd>Memory attributed to the model server's processes: mean, maximum and p95 sampled during the test, and final minus initial usage. Docker uses summed process RSS; macOS uses process footprint.</dd>
       <dt>GPU avg / peak / p95 / delta</dt><dd>GPU memory attributed to those processes when available. Shared-memory figures can overlap and must not be added.</dd>
+      <dt>max_concurrent_users</dt><dd>Requests the server was configured to decode at once (<code>MAX_CONCURRENT_USERS</code>). When it is below the row's concurrent users, the extra requests queued and the result measures that queueing; "provider default" means the runtime's own limit was used.</dd>
+      <dt>prefix_cache</dt><dd>Whether the server could reuse the cached prompt prefix (<code>ENABLE_PREFIX_CACHE</code>). All users send the same prompt, so an enabled cache makes prefill, and therefore TTFT, optimistic.</dd>
       <dt>concurrent_users</dt><dd>Number of requests kept active simultaneously at that load level.</dd>
     </dl>
     <p className="metric-note">(*) indicates an estimated token count. Memory shows N/A when attribution is unavailable; sampling can miss short peaks.</p>

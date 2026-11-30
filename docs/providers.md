@@ -193,7 +193,7 @@ Options (all optional):
 
 | Option | Effect |
 | --- | --- |
-| `max_running_requests` | Requests decoded together (`--max-running-requests`). `ftm` defaults to **1**, so extra concurrent users only queue. Set it to at least the highest `load_testing.concurrent_users` value. |
+| `max_running_requests` | Requests decoded together (`--max-running-requests`). `ftm` defaults to **1**, so extra concurrent users only queue. Set it to at least the highest `load_testing.concurrent_users` value, or set `MAX_CONCURRENT_USERS` (which overrides it; see [load testing](load_testing.md#server-concurrency-and-prefix-cache)). |
 | `context_length` | KV cache capacity in tokens (`--num-token`). Defaults to what memory holds. |
 | `extra_args` | Other `ftm serve` flags, such as `--moe-strategy offload`, `--memory-ratio` or `--text-model-only`. |
 | `vision_models` | Model IDs to treat as vision-capable for image load tests, if `/v1/models` does not advertise it. |

@@ -80,6 +80,37 @@ when `requests_per_user` remains fixed. The test does not represent a fixed
 number of total requests across all levels unless that is configured separately
 in the experiment design.
 
+## Server concurrency and prefix cache
+
+Two environment variables, read by the backend (and passed to `docker compose`
+from `.env`), configure every managed provider the same way. Set them before
+starting the backend:
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `MAX_CONCURRENT_USERS` | unset | Requests the server decodes at once. Set it to at least the highest `concurrent_users` value; otherwise the runtime's own default applies and the extra users queue. When set it overrides `max_running_requests`. |
+| `ENABLE_PREFIX_CACHE` | `false` | Every user sends the same prompt, so a prefix cache would let nearly all requests skip prefill. It is off unless set to `true`. |
+
+| Provider | `MAX_CONCURRENT_USERS` | Prefix cache disabled with |
+| --- | --- | --- |
+| `llamacpp`, `metal-llamacpp` | `-np N -kvu`, with `--ctx-size` multiplied by `N` so each user keeps `context_length` tokens | `--no-cache-prompt -cram 0` |
+| `vllm` | `--max-num-seqs N` | `--no-enable-prefix-caching` |
+| `freetoken` | `--max-running-requests N` | `--cache-type naive` |
+| `freetoken-metal` | `--max-running-requests N` | No flag is documented, so it cannot be controlled |
+| `vllm_mlx` | `--continuous-batching` and `N` for `--max-num-seqs`, `--prefill-batch-size`, `--completion-batch-size` | `--disable-prefix-cache` |
+| `mlx_lm` | `--decode-concurrency N` | `--prompt-cache-size 1`; it cannot be fully disabled, so prefill may be optimistic |
+
+`ollama`, `openai_compatible` and `huggingface` are not affected. Flags in
+`extra_args` are appended last and still win. `ENABLE_PREFIX_CACHE=true` passes
+the enabling flag where one exists, and leaves the runtime default otherwise
+(hybrid models may need the cache, for example vLLM with `--mamba-cache-mode
+align`; pass such flags through `extra_args`).
+
+The effective values are stored with every result and appear in the
+**Metadata** column of the load-testing table as `max_concurrent_users` and
+`prefix_cache`, so a queued or cache-assisted run is never mistaken for a
+clean one. Results with different values are shown as separate rows.
+
 ## How requests are made
 
 The runner uses a `ThreadPoolExecutor` with `max_workers=concurrent_users`.

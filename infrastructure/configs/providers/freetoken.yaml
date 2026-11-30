@@ -9,7 +9,9 @@ options:
   manage: true
   port: 1919
   gpu: "0"
-  max_running_requests: 4
+  # Overridden by MAX_CONCURRENT_USERS when that is set. FreeToken's own
+  # default is 4, so load tests with more users would queue without either.
+  # max_running_requests: 4
   # image: my-freetoken-image:tag  # custom image with an ft entrypoint
   # host_models_dir: /path/on/host/to/hf-cache
   # hf_token: "<hugging-face-token>"

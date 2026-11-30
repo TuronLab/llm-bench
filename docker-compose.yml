@@ -35,6 +35,9 @@ services:
       BENCHLAB_CORS_ORIGINS: "*"
       BENCHLAB_LOG_LEVEL: INFO
       BENCHLAB_MLX_AGENT_TOKEN: ${BENCHLAB_MLX_AGENT_TOKEN:-}
+      # Server concurrency and prefix cache for load tests (see docs/load_testing.md).
+      MAX_CONCURRENT_USERS: ${MAX_CONCURRENT_USERS:-}
+      ENABLE_PREFIX_CACHE: ${ENABLE_PREFIX_CACHE:-false}
       BENCHLAB_MODELS_DIR: /app/models
       BENCHLAB_HOST_MODELS_DIR: ${BENCHLAB_HOST_MODELS_DIR:-}
       HF_HOME: /app/models/huggingface
