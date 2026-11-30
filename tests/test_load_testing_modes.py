@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -13,8 +14,16 @@ from infrastructure.providers.base import ModelInfo, Provider, ProviderConfig, P
 from infrastructure.storage.schemas import LoadTestingConfig, LoadTestingModeConfig
 
 
+_DEFAULT_EVENTS = (
+    {"choices": [{"delta": {"content": "fake"}}]},
+    {"choices": [], "usage": {"completion_tokens": 1}},
+)
+
+
 class _FakeOpenAIHandler(BaseHTTPRequestHandler):
     requests: list[dict] = []
+    # Events streamed back; a float is a pause in seconds before the next one.
+    events: tuple = _DEFAULT_EVENTS
 
     def do_GET(self):  # noqa: N802 - HTTP handler interface
         if self.path == "/v1/models":
@@ -31,10 +40,10 @@ class _FakeOpenAIHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for event in (
-            {"choices": [{"delta": {"content": "fake"}}]},
-            {"choices": [], "usage": {"completion_tokens": 1}},
-        ):
+        for event in self.__class__.events:
+            if isinstance(event, float):
+                time.sleep(event)
+                continue
             self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
             self.wfile.flush()
         self.wfile.write(b"data: [DONE]\n\n")
@@ -82,6 +91,7 @@ class _FakeProvider(Provider):
 @pytest.fixture
 def fake_server():
     _FakeOpenAIHandler.requests = []
+    _FakeOpenAIHandler.events = _DEFAULT_EVENTS
     server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeOpenAIHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -173,3 +183,88 @@ def test_result_metadata_omits_serving_settings_for_unmanaged_providers(fake_ser
     result = run_load_testing_test(provider, "fake-vision", config, 1, config.modes[0])
 
     assert "max_concurrent_users" not in result.metadata["extra_conf"]
+
+
+def _run_load(fake_server):
+    provider = _FakeProvider(fake_server, vision_capable=True)
+    config = LoadTestingConfig(
+        concurrent_users=[1], modes=[LoadTestingModeConfig(name="load", input="Hello")]
+    )
+    return run_load_testing_test(provider, "fake-vision", config, 1, config.modes[0]).metrics
+
+
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
+def test_ttft_reasoning_is_the_first_token_and_ttft_is_the_first_visible_one(fake_server, field):
+    _FakeOpenAIHandler.events = (
+        {"choices": [{"delta": {field: "thinking"}}]},
+        0.3,
+        {"choices": [{"delta": {"content": "answer"}}]},
+        {"choices": [], "usage": {"completion_tokens": 10}},
+    )
+
+    metrics = _run_load(fake_server)
+
+    assert metrics["reasoning_separated"] is True
+    assert metrics["ttft_reasoning_p50_seconds"] < 0.25
+    assert metrics["ttft_p50_seconds"] >= 0.3
+    assert metrics["ttft_reasoning_p50_seconds"] < metrics["ttft_p50_seconds"]
+
+
+def test_generation_speed_counts_from_the_first_reasoning_token(fake_server):
+    _FakeOpenAIHandler.events = (
+        {"choices": [{"delta": {"reasoning_content": "thinking"}}]},
+        0.3,
+        {"choices": [{"delta": {"content": "answer"}}]},
+        {"choices": [], "usage": {"completion_tokens": 30}},
+    )
+
+    metrics = _run_load(fake_server)
+
+    # 30 tokens over at least 0.3 s: counting from the visible token would
+    # attribute the thinking tokens to a near-zero window and inflate the rate.
+    assert metrics["perceived_tokens_per_second_mean"] <= 30 / 0.3 + 1
+
+
+def test_both_ttfts_match_when_reasoning_is_not_separated(fake_server):
+    metrics = _run_load(fake_server)
+
+    assert metrics["reasoning_separated"] is False
+    assert metrics["ttft_reasoning_p50_seconds"] == pytest.approx(metrics["ttft_p50_seconds"], abs=0.05)
+
+
+def test_reasoning_only_responses_still_report_a_reasoning_ttft(fake_server):
+    _FakeOpenAIHandler.events = (
+        {"choices": [{"delta": {"reasoning_content": "still thinking when max_tokens ran out"}}]},
+        {"choices": [], "usage": {"completion_tokens": 7}},
+    )
+
+    metrics = _run_load(fake_server)
+
+    assert metrics["ttft_reasoning_p50_seconds"] is not None
+    assert metrics["ttft_p50_seconds"] is None
+
+
+def test_empty_reasoning_deltas_do_not_start_the_clock(fake_server):
+    _FakeOpenAIHandler.events = (
+        {"choices": [{"delta": {"reasoning_content": "", "content": None}}]},
+        0.3,
+        {"choices": [{"delta": {"reasoning_content": None, "content": "answer"}}]},
+        {"choices": [], "usage": {"completion_tokens": 1}},
+    )
+
+    metrics = _run_load(fake_server)
+
+    assert metrics["reasoning_separated"] is False
+    assert metrics["ttft_reasoning_p50_seconds"] >= 0.3
+
+
+def test_estimated_tokens_include_reasoning_text(fake_server):
+    _FakeOpenAIHandler.events = (
+        {"choices": [{"delta": {"reasoning_content": "one two three"}}]},
+        {"choices": [{"delta": {"content": "four five"}}]},
+    )
+
+    metrics = _run_load(fake_server)
+
+    assert metrics["tokens_estimated"] is True
+    assert metrics["output_tokens"] == 5

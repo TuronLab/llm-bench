@@ -132,6 +132,10 @@ def run_load_testing_test(
 
     successful = [sample for sample in samples if sample["error"] is None]
     ttfts = [sample["ttft_seconds"] for sample in successful if sample["ttft_seconds"] is not None]
+    reasoning_ttfts = [
+        sample["ttft_reasoning_seconds"] for sample in successful
+        if sample["ttft_reasoning_seconds"] is not None
+    ]
     latencies = [sample["latency_seconds"] for sample in successful]
     perceived_rates = [
         sample["perceived_tokens_per_second"]
@@ -150,6 +154,10 @@ def run_load_testing_test(
         "ttft_mean_seconds": _mean(ttfts),
         "ttft_p50_seconds": _percentile(ttfts, 50),
         "ttft_p95_seconds": _percentile(ttfts, 95),
+        "ttft_reasoning_mean_seconds": _mean(reasoning_ttfts),
+        "ttft_reasoning_p50_seconds": _percentile(reasoning_ttfts, 50),
+        "ttft_reasoning_p95_seconds": _percentile(reasoning_ttfts, 95),
+        "reasoning_separated": any(sample["reasoning_separated"] for sample in successful),
         "latency_mean_seconds": _mean(latencies),
         "latency_p50_seconds": _percentile(latencies, 50),
         "latency_p95_seconds": _percentile(latencies, 95),
@@ -263,8 +271,12 @@ def _stream_request(
         "stream_options": {"include_usage": True},
     }
     started = time.monotonic()
+    # First token of any kind (reasoning or answer) and first visible answer
+    # token. They differ only when the server separates reasoning from content.
     first_token_at = None
+    first_content_at = None
     text = ""
+    reasoning_text = ""
     usage_tokens = None
     try:
         with httpx.stream(
@@ -285,16 +297,30 @@ def _stream_request(
                 usage = event.get("usage") or {}
                 usage_tokens = usage.get("completion_tokens", usage_tokens)
                 for choice in event.get("choices", []):
-                    content = (choice.get("delta") or {}).get("content")
+                    delta = choice.get("delta") or {}
+                    reasoning = _delta_text(delta, "reasoning_content") or _delta_text(delta, "reasoning")
+                    content = _delta_text(delta, "content")
+                    if not (reasoning or content):
+                        continue
+                    now = time.monotonic()
+                    if first_token_at is None:
+                        first_token_at = now
+                    reasoning_text += reasoning
                     if content:
-                        if first_token_at is None:
-                            first_token_at = time.monotonic()
+                        if first_content_at is None:
+                            first_content_at = now
                         text += content
         finished = time.monotonic()
-        token_count = usage_tokens if isinstance(usage_tokens, int) else len(text.split())
+        token_count = (
+            usage_tokens if isinstance(usage_tokens, int) else len(f"{reasoning_text} {text}".split())
+        )
+        # Decode speed runs from the first generated token: thinking tokens are
+        # part of token_count, so timing from the first visible one would inflate it.
         generation_seconds = finished - first_token_at if first_token_at else None
         return {
-            "ttft_seconds": first_token_at - started if first_token_at else None,
+            "ttft_seconds": first_content_at - started if first_content_at else None,
+            "ttft_reasoning_seconds": first_token_at - started if first_token_at else None,
+            "reasoning_separated": bool(reasoning_text),
             "latency_seconds": finished - started,
             "output_tokens": token_count,
             "perceived_tokens_per_second": token_count / generation_seconds if generation_seconds else None,
@@ -304,12 +330,20 @@ def _stream_request(
     except (httpx.HTTPError, json.JSONDecodeError, ValueError) as exc:
         return {
             "ttft_seconds": None,
+            "ttft_reasoning_seconds": None,
+            "reasoning_separated": False,
             "latency_seconds": time.monotonic() - started,
             "output_tokens": 0,
             "perceived_tokens_per_second": None,
             "tokens_estimated": False,
             "error": str(exc),
         }
+
+
+def _delta_text(delta: dict[str, Any], key: str) -> str:
+    """A streamed delta field as text; null, empty or non-string values count as absent."""
+    value = delta.get(key)
+    return value if isinstance(value, str) else ""
 
 
 def _mean(values: list[float]) -> float | None:
