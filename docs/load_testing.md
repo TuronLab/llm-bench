@@ -82,23 +82,24 @@ in the experiment design.
 
 ## Server concurrency and prefix cache
 
-Two environment variables, read by the backend (and passed to `docker compose`
+Three environment variables, read by the backend (and passed to `docker compose`
 from `.env`), configure every managed provider the same way. Set them before
 starting the backend:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `MAX_CONCURRENT_USERS` | unset | Requests the server decodes at once. Set it to at least the highest `concurrent_users` value; otherwise the runtime's own default applies and the extra users queue. When set it overrides `max_running_requests`. |
+| `MAX_CONTEXT_LENGTH` | unset | Tokens (prompt plus output) each user can use. Unset leaves each runtime's own default; servers that size the KV cache from free memory (llama.cpp with `--fit`, FreeToken) then serve users in batches if they do not all fit, which is what the test measures. Pin it to make that limit explicit. It overrides `context_length` and `max_seq_len_override`. |
 | `ENABLE_PREFIX_CACHE` | `false` | Every user sends the same prompt, so a prefix cache would let nearly all requests skip prefill. It is off unless set to `true`. |
 
-| Provider | `MAX_CONCURRENT_USERS` | Prefix cache disabled with |
-| --- | --- | --- |
-| `llamacpp`, `metal-llamacpp` | `-np N -kvu`, with `--ctx-size` multiplied by `N` so each user keeps `context_length` tokens | `--no-cache-prompt -cram 0` |
-| `vllm` | `--max-num-seqs N` | `--no-enable-prefix-caching` |
-| `freetoken` | `--max-running-requests N` | `--cache-type naive` |
-| `freetoken-metal` | `--max-running-requests N` | No flag is documented, so it cannot be controlled |
-| `vllm_mlx` | `--continuous-batching` and `N` for `--max-num-seqs`, `--prefill-batch-size`, `--completion-batch-size` | `--disable-prefix-cache` |
-| `mlx_lm` | `--decode-concurrency N` | `--prompt-cache-size 1`; it cannot be fully disabled, so prefill may be optimistic |
+| Provider | `MAX_CONCURRENT_USERS` | `MAX_CONTEXT_LENGTH` | Prefix cache disabled with |
+| --- | --- | --- | --- |
+| `llamacpp`, `metal-llamacpp` | `-np N -kvu` | `--ctx-size` = context × `N`, so each user keeps its context | `--no-cache-prompt -cram 0` |
+| `vllm` | `--max-num-seqs N` | `--max-model-len` | `--no-enable-prefix-caching` |
+| `freetoken` | `--max-running-requests N` | `--max-seq-len-override` | `--cache-type naive` |
+| `freetoken-metal` | `--max-running-requests N` | `--num-token` = context × `N` | No flag is documented, so it cannot be controlled |
+| `vllm_mlx` | `--continuous-batching` and `N` for `--max-num-seqs`, `--prefill-batch-size`, `--completion-batch-size` | None: `--max-kv-size` silently evicts the start of long prompts, so it is not used | `--disable-prefix-cache` |
+| `mlx_lm` | `--decode-concurrency N` | None | `--prompt-cache-size 1`; it cannot be fully disabled, so prefill may be optimistic |
 
 `ollama`, `openai_compatible` and `huggingface` are not affected. Flags in
 `extra_args` are appended last and still win. `ENABLE_PREFIX_CACHE=true` passes
@@ -107,8 +108,8 @@ the enabling flag where one exists, and leaves the runtime default otherwise
 align`; pass such flags through `extra_args`).
 
 The effective values are stored with every result and appear in the
-**Metadata** column of the load-testing table as `max_concurrent_users` and
-`prefix_cache`, so a queued or cache-assisted run is never mistaken for a
+**Metadata** column of the load-testing table as `max_concurrent_users`,
+`max_context_length` and `prefix_cache`, so a queued or cache-assisted run is never mistaken for a
 clean one. Results with different values are shown as separate rows.
 
 ## How requests are made

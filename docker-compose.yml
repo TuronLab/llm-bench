@@ -38,6 +38,7 @@ services:
       # Server concurrency and prefix cache for load tests (see docs/load_testing.md).
       MAX_CONCURRENT_USERS: ${MAX_CONCURRENT_USERS:-}
       ENABLE_PREFIX_CACHE: ${ENABLE_PREFIX_CACHE:-false}
+      MAX_CONTEXT_LENGTH: ${MAX_CONTEXT_LENGTH:-}
       BENCHLAB_MODELS_DIR: /app/models
       BENCHLAB_HOST_MODELS_DIR: ${BENCHLAB_HOST_MODELS_DIR:-}
       HF_HOME: /app/models/huggingface
