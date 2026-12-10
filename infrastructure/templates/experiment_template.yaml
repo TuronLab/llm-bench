@@ -1,15 +1,15 @@
 # Generic experiment definition template.
 # Copy this file, fill in the blanks, then:
-#   bench experiment validate my-experiment.yaml
-#   bench experiment run my-experiment.yaml
+#   llm-bench experiment validate my-experiment.yaml
+#   llm-bench experiment run my-experiment.yaml
 
 name: my-experiment
 description: "Optional human-readable description of what this experiment measures."
 
 providers:
-  # A built-in launcher: vllm | llamacpp | ollama | freetoken | mlx_lm | vllm_mlx | omlx | magnitude
-  # (run on this machine), their `-docker` variants (vllm-docker, llamacpp-docker, ollama-docker,
-  # freetoken-docker), freetoken-metal, huggingface (in-process) or openai_compatible (an endpoint
+  # A built-in launcher: vllm | llamacpp | ollama | freetoken | freetoken-metal | mlx_lm | vllm_mlx |
+  # omlx | magnitude (run on this machine), their `-docker` variants (vllm-docker, llamacpp-docker,
+  # ollama-docker, freetoken-docker), huggingface (in-process) or openai_compatible (an endpoint
   # that is already running). The name is also what the results' provider column shows.
   - launcher_template: ollama
     name: null                   # optional instance name; defaults to the launcher template
@@ -36,13 +36,31 @@ models:
   #     ollama: model-b:8b
 
 benchmarks:
-  - mmlu
   - gsm8k
+  - truthfulqa_gen
+
+# Optional generation settings (docs/generation.md); omitted fields use the tool's default.
+# generation:
+#   temperature: 0
+#   top_p: 1
+#   max_tokens: 128
+
+# Optional load test: one job per provider x model x mode x concurrency level. Every launcher starts
+# with its prefix/KV cache off; MAX_CONCURRENT_USERS, MAX_CONTEXT_LENGTH and MAX_MEMORY (see
+# .env.example) are read from the API's environment.
+# load_testing:
+#   concurrent_users: [1, 2, 4]
+#   modes:
+#     - name: load
+#       input: "file://./experiments/inputs/load-testing-load-prompt.md"   # or literal prompt text
+#   max_output_tokens: 128
+#   requests_per_user: 2
 
 execution:
   mode: sequential    # sequential | parallel
   workers: 1            # only used when mode is 'parallel'
 
-# Extra flags forwarded verbatim to every `lm_eval` invocation in this
-# experiment, e.g. {num_fewshot: 5, limit: 100} for a fast smoke test.
+# Extra lm_eval flags for every benchmark in this experiment. Only limit, num_fewshot, batch_size,
+# max_batch_size, apply_chat_template, fewshot_as_multiturn, system_instruction, seed and gen_kw are
+# accepted, e.g. {num_fewshot: 5, limit: 100} for a fast smoke test.
 extra_harness_args: {}

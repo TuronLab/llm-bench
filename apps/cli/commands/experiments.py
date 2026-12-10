@@ -183,11 +183,14 @@ def create(
     record = client.post("/experiments", json=definition.model_dump(mode="json"))
     console.print(f"Created experiment [bold cyan]{record['id']}[/bold cyan] ('{definition.name}')")
     _print_warnings(record.get("warnings", []))
-    console.print("Run it with: [bold]bench experiment run " + record["id"] + "[/bold]")
+    console.print("Run it with: [bold]llm-bench experiment run " + record["id"] + "[/bold]")
 
 
 def _interactive_wizard() -> ExperimentDefinition:
-    """Prompt-driven experiment creation, mirroring the web UI's wizard steps."""
+    """Prompt-driven creation of a benchmark experiment (launcher, models, benchmarks, execution mode).
+
+    Load testing needs a YAML file or the web wizard.
+    """
     from infrastructure.storage.schemas import ExecutionConfig, ExecutionMode, ProviderSpec
 
     console.print("[bold]Experiment creation wizard[/bold]")
@@ -253,7 +256,7 @@ def run(
         console.print(f"Created experiment [bold cyan]{experiment_id}[/bold cyan]")
         _print_warnings(warnings)
         for item in record.get("skipped_items", []):
-            label = item["benchmark"] or f"{item['concurrent_users']} usuarios"
+            label = item["benchmark"] or f"{item['load_testing_mode']} / {item['concurrent_users']} users"
             detail = item["existing_experiment"]
             console.print(
                 f"[yellow]Skipped[/yellow] {escape(item['provider'])} / {escape(item['model'])} / {escape(label)}: "

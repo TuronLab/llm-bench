@@ -39,6 +39,7 @@ providers:
 | `mlx_lm`, `vllm_mlx` | on this machine | one MLX model per process | Apple Silicon |
 | `omlx` | on this machine | all models, one server | Apple Silicon, see [oMLX](#omlx) |
 | `magnitude` | on this machine | all models, one server | fixed port 10100, see [Magnitude](#magnitude) |
+| `magnitude` | on this machine | all models, one server | fixed port 10100, see [Magnitude](#magnitude) |
 | `openai_compatible` | not started | whatever it serves | an endpoint that is already running |
 | `huggingface` | in-process | one model | lm-evaluation-harness' `hf` backend, no load tests |
 
@@ -92,7 +93,12 @@ commands use these rules:
   substituted afterwards, so values with spaces are safe and no shell is involved.
 - Besides `{model}` and `{port}`, `{host}` (always `127.0.0.1`), `{model_path}`,
   `{snapshot_dir}`, `{hf_cache}`, `{models_dir}` and `{container_name}` are
-  available, plus every key of the template's `options`.
+  available, plus `{model_mount}` and `{container_model}` for Docker (a local
+  model's parent directory mounted read-only at `/models`; a hub id passes
+  through), `{users}`, `{context_length}` and every key of the template's
+  `options`. `{model}` is empty for a `multi_model` server, so its command cannot
+  name it. Leaving a model, location or port placeholder without a value is an
+  error, not a dropped flag.
 - A list option expands to several arguments, and an option left `null` drops
   its flag too (`--threads {threads}`), so defaults stay the server's own.
 - `{serving_flags}` expands to the flags that carry `MAX_CONCURRENT_USERS`,
@@ -101,11 +107,29 @@ commands use these rules:
   `vllm_mlx`, `omlx` or `docker`) and the command carries `{memory_flags}` (or
   `{gpu_memory_utilization}` for `vllm`). A template that cannot be capped says
   why with `memory_limit_unsupported: "<reason>"`, and a limit asked for it is
-  ignored with that warning. A server template must declare one or the other
-  (see [load testing](load_testing.md#memory-limit)).
+  ignored with that warning. A server template should declare one or the other
+  (the repository's tests require it of the shipped ones); one that declares
+  neither runs uncapped with a warning (see [load testing](load_testing.md#memory-limit)).
 - `extra_args` (a list) is appended to any command.
 - A command containing `{container_name}` is a Docker template: it is measured
   through its container and the container is removed when the test ends.
+
+Other fields a template can set (all in `launcher_templates.py`):
+
+- `port`: a fixed port; the framework refuses to start while it is busy (otherwise it
+  picks a free one). `base_path` (default `/v1`) and `health_path` (default
+  `<base_path>/models`) are what the readiness poll calls; `ready_timeout_seconds`
+  defaults to 1800.
+- `multi_model: true`: one server serves every model of the experiment (its command
+  cannot use `{model}`).
+- `serving`: the flag family that fills `{serving_flags}` (`llamacpp`, `vllm`, `freetoken`,
+  `freetoken-metal`, `vllm_mlx`, `mlx_lm`, `omlx`, `magnitude`, `ollama`, `remote`). Without
+  one, `MAX_CONCURRENT_USERS`, `MAX_CONTEXT_LENGTH` and `ENABLE_PREFIX_CACHE` are neither
+  applied nor recorded.
+- `download_command`: required with `download: command`; runs once the server is up, with `{model}`.
+- `install_hint`, and `version_command` or `version_package` (the version is recorded with the results).
+- `docker_build: {image, dockerfile}`: builds a bundled image on first use, only when the
+  `image` option is that same tag.
 
 ## Models and downloads
 
@@ -123,7 +147,7 @@ models:
   - name: qwen3-8b                          # what the results show
     serve:
       vllm: Qwen/Qwen3-8B
-      llamacpp: Qwen/Qwen3-8B-GGUF:Q4_K_M   # org/repo:QUANT, or an absolute .gguf path
+      llamacpp: Qwen/Qwen3-8B-GGUF:Q4_K_M   # org/repo:QUANT, org/repo/file.gguf or a local .gguf path
       ollama: qwen3:8b
   - tinyllama:1b                            # same name everywhere
 ```
@@ -137,13 +161,13 @@ and a typo comes with a "did you mean" suggestion. Results always record the
 catalogue `name`.
 
 Downloads are automatic and go to one shared directory, `models/` in the
-project (`BENCHLAB_MODELS_DIR` to change it); the Docker templates mount it:
+project (`BENCHLAB_MODELS_DIR` to change it; use an absolute path, the Docker templates mount it):
 
 | Template family | What is downloaded, and where |
 | --- | --- |
-| `vllm`, `freetoken`, `mlx_lm`, `vllm_mlx`, `freetoken-metal`, `huggingface` | The Hugging Face repository, into `models/huggingface/hub` (safetensors when available). |
-| `llamacpp` | The GGUF file(s) of `org/repo:QUANT` into `models/gguf/<org>/<repo>`; split GGUFs are fetched whole. An absolute path is used as it is. |
-| `ollama` | `ollama pull` through the running server, into `models/ollama`. |
+| `vllm`, `vllm-docker`, `freetoken`, `freetoken-docker`, `freetoken-metal`, `mlx_lm`, `vllm_mlx`, `huggingface` | The Hugging Face repository, into `models/huggingface/hub` (safetensors, else `.bin`/`.pt`/`.pth`). An id that is not `org/repo`, or a repository with neither format, is left to the server. |
+| `llamacpp`, `llamacpp-docker` | The GGUF file(s) of `org/repo:QUANT` (or `org/repo/file.gguf`) into `models/gguf/<org>/<repo>`; split GGUFs are fetched whole. `QUANT` matches a whole token (`Q4_NL` is not `IQ4_NL`), `mmproj` files are never chosen, and several matching models fail the download listing the candidates. A local path is used as it is. |
+| `ollama`, `ollama-docker` | A pull through the running server's `/api/pull`, into `models/ollama`. |
 | `omlx` | The MLX repository from Hugging Face, placed in `models/omlx/<org>--<repo>` (hard links to the cache, so no second copy; the organisation stays in the name so two repositories called alike never share a directory). A local path must be a model directory with a `config.json`. |
 | `magnitude` | `magnitude models pull <name>` once the server is up, into Magnitude's own `~/.magnitude/models`. |
 
@@ -163,6 +187,14 @@ When a server is told a model by its identifier but answers to another name
 (oMLX and Magnitude choose their own), the framework resolves the served name
 through `/v1/models` and uses it for the requests, so the results keep the
 catalogue name.
+
+To fetch the models ahead of a run, without the API, use
+`llm-bench experiment download FILE [FILE ...]`. It downloads into `BENCHLAB_MODELS_DIR`
+what a run would fetch before starting a server (Hugging Face, GGUF and oMLX layouts), once
+per model even when files share it. Models of the `ollama` and `command` strategies (Ollama,
+Magnitude), and ids the server resolves itself, are left for the run and listed as such. It
+reads `${VAR}` references from the shell that runs it, not from the API, and exits with
+code 1 if a download failed or a file is invalid.
 
 ## Comparing quantized and unquantized candidates
 
@@ -196,20 +228,19 @@ Remove `limit` for a final score. Use a small `limit` only for a smoke test, and
 ## Provider options
 
 Every template lists its options, with their defaults, in its YAML file; unknown
-options are rejected for the built-in templates, so a typo fails the experiment
-before anything starts. These apply to all launchers:
+options are rejected, so a typo fails the experiment before anything starts. These apply to all launchers:
 
 | Option | Effect |
 | --- | --- |
-| `extra_args` | List of extra arguments appended to the server command. |
+| `extra_args` | List of extra arguments appended to the server command. In a load test, flags that would re-enable a cache or speculative decoding, or pin concurrency, context or memory, are refused (see [load testing](load_testing.md#what-an-experiment-may-not-change-in-a-load-test)). |
 | `max_concurrent_users`, `context_length` | Server settings, overridden by `MAX_CONCURRENT_USERS` and `MAX_CONTEXT_LENGTH` (see [load testing](load_testing.md#server-concurrency-and-prefix-cache)). |
 | `memory_limit` | Memory cap in GB (`16`, `16GB`) or as a share of the device (`50%`), overridden by `MAX_MEMORY`; launchers that cannot be capped ignore it with a warning (see [memory limit](load_testing.md#memory-limit)). |
-| `ready_timeout_seconds` | How long to wait for the server (default 300). |
+| `ready_timeout_seconds` | How long to wait for the server to answer, and the time limit of its first warm-up request (default 1800; a template may set its own). |
 | `download_timeout_seconds` | Longest a download may take (a download command) or stay silent (an Ollama pull); default 7200. |
 | `prepare_model` | `false` skips the download for this provider. |
 | `hf_token`, `revision` | Hugging Face access and revision, where the server supports them. `hf_token` may be `${HF_TOKEN}` (see [Keys and tokens](#keys-and-tokens)). |
 | `vision_capable`, `vision_models` | Treat these models as vision-capable for image load tests when the server does not advertise it. |
-| `memory_type` | `unified` or `separate`: record the host's memory topology for a Docker server. |
+| `memory_type` | `unified` or `separate`: record this memory topology with the results instead of the detected one (Docker and Linux otherwise report `Unknown`). |
 
 Options are checked when the experiment is defined, before anything starts. A value is
 converted to the type the template declares for it (the dashboard sends everything as
@@ -254,17 +285,19 @@ providers:
 - With `${NAME}` the experiment keeps only the reference, so the key never reaches
   `experiments/`. A key written out is stored as written, in plain text, and the API
   returns it to whoever asks.
-- Results never contain `api_key` or `hf_token`, and their `provider_options` record every other
-  option as it was written, so `${NAME}` stays a reference there (a key in `extra_args: ["--api-key", "${K}"]`
+- Results never contain `api_key`, `hf_token`, `endpoint` or `download_timeout_seconds`, and their
+  `provider_options` record the remaining options as written, so `${NAME}` stays a reference there (a key in `extra_args: ["--api-key", "${K}"]`
   is not copied into the results). The launch log shows `***` for those two options and
-  for any value read from the environment. For benchmarks the key reaches `lm_eval` through
+  for any value of 6 or more characters read from the environment. For benchmarks the key reaches `lm_eval` through
   `OPENAI_API_KEY` only, never in `--model_args`, which lm_eval copies into its own output. Prefer `env:` in the launcher file over the
   command line for a password: every process of the machine can read a command line.
 - To probe an endpoint that needs a key without writing it anywhere:
   `llm-bench models list -p openai_compatible --endpoint https://api.example.com/v1 --api-key '${OPENAI_API_KEY}'`
   (single quotes, so that your shell does not expand it: the API reads the variable).
 - Exporting `HF_TOKEN` in the API's environment, without any option, also works: the
-  downloads and the launched servers inherit it.
+  downloads and the native servers inherit it (Docker templates forward only what their command names).
+- `llm-bench experiment download` is the exception to "read by the API": it reads `${VAR}` from the
+  shell that runs the CLI.
 
 ### vLLM
 
@@ -273,6 +306,8 @@ runs the `vllm/vllm-openai` image with the same options plus `image` (another ta
 digest of that same repository), `gpus` (default `all`; `"device=0,1"`, with the quotes,
 for specific GPUs; `null` runs without GPUs) and `shm_size`. Useful options are `tensor_parallel_size`,
 `gpu_memory_utilization`, `dtype`, `revision` and `target_device` (`cpu` for a CPU-only run).
+`memory_limit` (or `MAX_MEMORY`) replaces `gpu_memory_utilization`: setting both options is rejected,
+and `MAX_MEMORY` overrides the option with a warning.
 See [`vllm.yaml`](../infrastructure/launchers/vllm.yaml).
 
 ### FreeToken
@@ -301,9 +336,6 @@ server. Set `vision_models` for known vision-capable vllm-mlx models when the
 server does not advertise image support; mlx-lm should be used for text models.
 See [`mlx.yaml`](../experiments/examples/mlx.yaml).
 
-The launcher starts the runtime directly and the tests talk to it without a
-proxy in between, so the latency measured is the server's own.
-
 #### FreeToken-metal
 
 `freetoken-metal` runs `ftm serve`, the Apple Silicon port of FreeToken
@@ -325,8 +357,8 @@ The model is an MLX-format checkpoint (see its
   directories; GGUF is not supported.
 - or a Hugging Face ID such as `mlx-community/Qwen3.6-35B-A3B-4bit`. It is
   downloaded into the shared cache before the experiment starts and the
-  launcher serves the cached snapshot (`refs/main`, else the newest); `ftm`
-  never downloads anything itself.
+  launcher serves that snapshot (the `revision` option, default the main branch);
+  `ftm` never downloads anything itself, so `prepare_model: false` cannot be used.
 
 Request concurrency and the KV cache size come from `MAX_CONCURRENT_USERS`
 (`--max-running-requests`; `ftm` defaults to **1**, so set it to at least the
@@ -359,7 +391,7 @@ experiment, and the models are MLX repositories from Hugging Face. Install it wi
 
 ```text
 omlx serve --model-dir models/omlx --base-path models/omlx-data \
-           --host 127.0.0.1 --port <free> --headless --no-hf-cache  [--max-concurrent-requests N] [--no-cache]
+           --host 127.0.0.1 --port <free> --headless --no-hf-cache  [--max-concurrent-requests N] [--no-cache] [--memory-guard-gb G]
 ```
 
 Each MLX repository is downloaded once into the shared Hugging Face cache and
@@ -380,6 +412,8 @@ What the flags are for, all found by running oMLX 0.8.5:
   manages KV states inside a request.
 - `--max-concurrent-requests` carries `MAX_CONCURRENT_USERS` (oMLX's own default
   is 8, so raise it above that for more concurrent users).
+- `--memory-guard-gb` carries `MAX_MEMORY` / `memory_limit`: oMLX's own memory ceiling, above
+  which it unloads models and refuses requests.
 - `--no-hf-cache` keeps it from also serving whatever is in your Hugging Face
   cache, so only the models of the experiment are listed; `--headless` skips the
   web UI.
@@ -400,10 +434,13 @@ model was served, so larger models are untested.
 [Magnitude](https://magnitude.dev/models) serves GGUF models.
 `launcher_template: magnitude` runs `magnitude serve` once, then
 `magnitude models pull <owner/repo[:QUANT]>` for each model of the catalogue (a
-Hugging Face GGUF reference, or a name from [magnitude.dev/models](https://magnitude.dev/models)).
+Hugging Face GGUF reference such as `unsloth/Qwen3-8B-GGUF:Q4_K_M`: a bare catalogue name from
+[magnitude.dev/models](https://magnitude.dev/models) cannot be matched to the id Magnitude lists).
 Its API lives under `/inference/v1` and its health check at `/health`. Models are
-listed as `hf:<owner>/<repo>/<quant>/<file>.gguf`; the framework matches
-`owner/repo:QUANT` to that id and sends the listed one. A reference without a
+listed as `hf:<owner>/<repo>/<quant>/<file>.gguf` (a model in pieces) or
+`hf:<owner>/<repo>/<file>.gguf` (a single file, with the quantization only in the file
+name); the framework matches `owner/repo:QUANT` to that id, taking the quantization as a
+whole token, and sends the listed one. A reference without a
 quantization that matches several files is refused rather than guessed.
 
 Things to know before using it:
@@ -418,16 +455,16 @@ Things to know before using it:
 - **Not configurable.** Magnitude documents no flag or setting for concurrency, the
   context window (only `magnitude models pull --context` / `models context` per
   model) or the prefix cache, so all three are recorded as "not configurable".
-  This is the one default launcher whose cache we cannot turn off: its load-test
-  numbers may be better than the others' for that reason, and must be read with
-  that in mind.
+  Like `ollama`, `freetoken-metal` and remote endpoints, it has no switch that turns
+  its cache off: its load-test numbers may be better than those of launchers whose
+  cache is off, and must be read with that in mind.
 - Models live in Magnitude's own store (`~/.magnitude/models`), not in `models/`.
 
-Checked against Magnitude 0.3.25: its CLI help and bundled documentation, and, on
-a service that was already running, `/health`, `/inference/v1/models` and the id
-format above. `magnitude serve` and `models pull` themselves were **not** started
-by us, because that service owned the port. If a step differs in your version, edit
-`infrastructure/launchers/magnitude.yaml`.
+Checked against Magnitude 0.3.25: its CLI help and bundled documentation, the id
+formats above, and a real load test through the launcher (the framework started
+`magnitude serve`, matched the model, warmed it up, measured one user and stopped it).
+A model larger than the machine's free RAM is refused by Magnitude at load time. If a
+step differs in your version, edit `infrastructure/launchers/magnitude.yaml`.
 
 ### Ollama
 
@@ -448,8 +485,12 @@ To benchmark an Ollama that is already running, use `openai_compatible` with
 `llamacpp` runs `llama-server` on this machine (`brew install llama.cpp` gives
 you a Metal build on Apple Silicon); `llamacpp-docker` runs the
 `ghcr.io/ggml-org/llama.cpp:server` image, which is CPU-only on a Mac. The model
-is a GGUF: an absolute path, or `org/repo:QUANT` to be downloaded. Options:
-`gpu_layers` (default 999 locally, 0 in Docker), `threads`, `context_length`.
+is a GGUF: a local path, or `org/repo:QUANT` to be downloaded. Options:
+`gpu_layers` (default 999 locally, 0 in Docker), `threads`, `context_length`
+(default 4096 tokens per user: the server gets `--ctx-size` = context x users). Docker
+also takes `image` (any tag or digest of `ghcr.io/ggml-org/llama.cpp:server`) and `gpus`
+(default none; `all` with `gpu_layers` for NVIDIA). `ollama-docker` takes `image`
+(default `ollama/ollama:latest`) and `gpus` the same way.
 It serves one model per process. To check GPU offloading in the server logs,
 add `--verbose` to `extra_args`. See [`llamacpp.yaml`](../infrastructure/launchers/llamacpp.yaml).
 
@@ -509,8 +550,9 @@ models:
   - google/gemma-3-1b-it
 ```
 
-Because the API now runs directly on the Mac, `device: mps` works without any
-extra setup on Apple Silicon.
+Options: `device` (default `cpu`), `dtype` (`auto`), `batch_size` (`auto`),
+`trust_remote_code` (`false`) and `revision`. On Apple Silicon `device: mps` works
+without any extra setup.
 
 ## Security
 
@@ -589,7 +631,7 @@ not to this framework. The project currently pins `lm-eval==0.4.5`; the
 authoritative options for that installed version are shown by `lm_eval --help`
 and in the harness' [`simple_evaluate`/CLI argument definitions](https://github.com/EleutherAI/lm-evaluation-harness/tree/v0.4.5/lm_eval). The
 available benchmark names are separate: use `benchmarks list` as described in
-the [benchmark documentation](../benchmarks/).
+the [benchmark documentation](benchmarks.md).
 
 Keys in this mapping become `lm_eval` flags by prefixing them with `--`.
 Values are passed as strings. Boolean `true` adds the flag and boolean `false`
@@ -624,7 +666,7 @@ cannot start with `-`. Flags that would make `lm_eval` run code that is not ours
 a Transformers model that needs custom code is enabled with the `huggingface`
 provider's own `trust_remote_code` option.
 
-## LoadTesting tests
+## Load testing
 
 An experiment can also measure streamed chat-completion performance while the
 number of simultaneous virtual users increases. Add a `load_testing` section;
@@ -644,14 +686,14 @@ load_testing:
   concurrent_users: [1, 2, 4, 8]
   modes:
     - name: load
-      input: "file://./experiments/inputs/transformers.md"
+      input: "file://./experiments/inputs/load-testing-load-prompt.md"
   max_output_tokens: 128
   requests_per_user: 2
   temperature: 0
   timeout_seconds: 120
 ```
 
-Results appear in the web UI's **LoadTesting** tab. It reports TTFT (time to
+Results appear in the web UI's **Load testing** tab. It reports TTFT (time to
 first token), p95 total latency, aggregate output throughput, perceived
 per-request output speed, and failed requests for each model/provider/user
 level. Providers that do not include
@@ -660,22 +702,15 @@ output throughput, marked with an asterisk in the UI. This feature requires an
 OpenAI-compatible `/v1/chat/completions` streaming endpoint; the local
 Hugging Face provider is not supported.
 
-Memory is sampled at 250 ms intervals for everything the launcher started,
-and nothing else. For a native command that is the process, its process group and
-all their descendants (workers, helpers); `Memory` is the physical footprint
-on macOS (including compressed memory) and the summed RSS on Linux, and `GPU` is
-per-process NVIDIA memory when available. For a Docker template it is the
-summed RSS of the container's processes (`docker top`), which may count shared
-pages more than once, plus the container's own NVIDIA processes. On shared memory
-(Apple Silicon), GPU and process memory may overlap; do not add them. Externally
-managed servers and unavailable counters display `N/A`. Peaks between samples may
-be missed, and measurement can add overhead. Docker memory topology is shown as
-`Unknown` when it cannot be established; set `options.memory_type: unified` or
-`separate` on a Docker provider to record it explicitly. A container may include
-server helpers or multiple loaded models, so its totals are not always
-model-exclusive.
+While a load test runs, the framework samples everything the launcher started (and nothing
+else) every 0.25 s: memory (RAM, and VRAM on a dedicated NVIDIA GPU), CPU time and, when the
+server can be what loads the GPU, the GPU load. How each number is obtained, how unified
+memory is shown and what the dashboard columns mean is in
+[load testing](load_testing.md#ram-and-vram-columns) and
+[CPU and GPU consumption](load_testing.md#cpu-and-gpu-consumption). A file input (`file://`)
+must be a `.txt` or `.md` file, and a mode's `image` takes a `file://` PNG, JPEG, WebP or GIF.
 
-`Aggregate tok/s` is the total serving capacity across the concurrent request
-batch. `Decode tok/s` is the mean generation speed of an
+*Total output tok/s* is the total serving capacity across the concurrent request
+batch. *Perceived tok/s* is the mean generation speed of an
 individual response, measured from its first token until its final token. It is
 not calculated by simply dividing aggregate throughput by the number of users.

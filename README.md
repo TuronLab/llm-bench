@@ -26,7 +26,7 @@ files** or in a **SQLite database**, depending on the selected storage backend.
 
 ## Quick start
 
-The orchestrator (API, CLI, lm-evaluation-harness) and the servers under test all run directly on your machine. The framework launches each server with a command, runs the tests against its OpenAI-compatible API, and stops it. Docker is only used by the `*-docker` launchers.
+Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). The orchestrator (API, CLI, lm-evaluation-harness) and the servers under test all run directly on your machine. The framework launches each server with a command, runs the tests against its OpenAI-compatible API, and stops it. Docker is only used by the `*-docker` launchers and, optionally, to serve the dashboard.
 
 ```bash
 uv sync --group api
@@ -104,13 +104,15 @@ models:
       ollama: qwen3:8b
 ```
 
-Load tests only measure the server if its KV/prefix cache does not answer for it, so **every launcher starts with its cache off** (`ENABLE_PREFIX_CACHE=false`), and each result records what was possible: `disabled`, or `not configurable` for servers with no switch (Ollama, Magnitude, FreeToken-metal, remote endpoints). Settings that would let a cache or speculative decoding back in are refused in experiments with load testing. See [load testing](docs/load_testing.md#the-prefix-cache-is-off-by-default).
+Load tests only measure the server if its KV/prefix cache does not answer for it, so **every launcher starts with its cache off** (`ENABLE_PREFIX_CACHE=false`), and each result records what was possible: `disabled`; `minimized (1 entry; cannot be fully disabled)` for mlx-lm; or `not configurable` for servers with no switch (Ollama, Magnitude, FreeToken-metal, remote endpoints). `ENABLE_PREFIX_CACHE=true`, and `extra_args` that would let a cache or speculative decoding back in, are refused in experiments with load testing. See [load testing](docs/load_testing.md#the-prefix-cache-is-off-by-default).
 
 `MAX_MEMORY` (GB or a percentage) caps the memory of every launched server so providers can be compared on the same budget or a smaller machine can be simulated; launchers that cannot be capped run uncapped and warn why. Load tests also record the **CPU** and **GPU load** of the server at every concurrency level. See [memory limit](docs/load_testing.md#memory-limit) and [CPU and GPU consumption](docs/load_testing.md#cpu-and-gpu-consumption).
 
+`MAX_CONCURRENT_USERS` sets how many requests each launched server decodes at once (set it to at least the highest `concurrent_users`, or the extra users queue) and `MAX_CONTEXT_LENGTH` the tokens (prompt plus output) each user can use; unset, each runtime keeps its own default (llama.cpp: 4096 tokens per user). Servers with no flag for a setting record `not configurable`. All four variables (`MAX_CONCURRENT_USERS`, `ENABLE_PREFIX_CACHE`, `MAX_CONTEXT_LENGTH`, `MAX_MEMORY`) are read by the API from its environment: see [`.env.example`](.env.example) and [server concurrency](docs/load_testing.md#server-concurrency-and-prefix-cache).
+
 See [providers and experiment definitions](docs/providers.md) for every launcher, the command placeholders, how downloads work, and the oMLX and Magnitude notes. The executables a launcher needs (`vllm`, `llama-server`, `ollama`, `docker`, ...) must be on your `PATH`; if one is missing, the job fails with how to install it.
 
-> **Note:** Docker is needed only for the `*-docker` launchers (Docker Engine 24+; the NVIDIA Container Toolkit only for GPU containers).
+> **Note:** Docker (running) is needed only for the `*-docker` launchers; the NVIDIA Container Toolkit only for GPU containers.
 
 > **Security:** the API runs the commands of launchers and experiments as you, so keep it on `127.0.0.1`. It only accepts the dashboard's origins and local host names by default (`BENCHLAB_CORS_ORIGINS`, `BENCHLAB_ALLOWED_HOSTS`), and the Docker launchers and the dashboard publish their ports on loopback only. See [Security](docs/providers.md#security).
 
@@ -137,11 +139,16 @@ warnings shown when the experiment was created.
 
 To fetch the models before running (a slow connection, or a machine you will leave alone), use
 `llm-bench experiment download FILE [FILE ...]`. It needs no API: it downloads, into
-`BENCHLAB_MODELS_DIR`, what a run would download before starting a server (Hugging Face,
-GGUF and oMLX layouts), fetching a model shared by several files or launchers once. Models
-that Ollama pulls through its running server, and ids a server resolves by itself, are left
-for the run and listed as such. `${VAR}` references in options are read from the shell that
-runs the command. It is safe to repeat: complete models are not downloaded again.
+`BENCHLAB_MODELS_DIR`, what a run would download before starting a server (Hugging Face, GGUF and
+oMLX layouts). A model needed by several files under one launcher with the same options is
+fetched once, and launchers that share a cache directory find it already complete. Models that
+Ollama or Magnitude pull through their running server, and ids a server resolves by itself, are
+left for the run and listed as such. `${VAR}` references in options are read from the shell that
+runs the command. It prints how many models are ready, failed and left for the run, exits with
+code 1 if one failed or a file is invalid, and is safe to repeat: complete models are not
+downloaded again. It needs `huggingface-hub`, which comes with `uv sync --group api` (run it as
+`uv run llm-bench experiment download ...` from the repository; a bare `uv tool install .` does not
+include it), and the API must read the same folder: set the same `BENCHLAB_MODELS_DIR` for both.
 
 A catalogue never makes an experiment fail: a model that a launcher has no entry for, or a
 launcher name under `serve` that does not exist (a typo), is skipped with a warning in
@@ -157,7 +164,7 @@ Use `uv tool install --editable .` while developing. The API must already be run
 
 ### macOS and Apple Silicon
 
-Macs use Apple's Metal GPU, not NVIDIA CUDA, so run the servers natively: `ollama`, `llamacpp` (Metal), `mlx_lm`, `vllm_mlx`, `freetoken-metal`, `omlx` and `magnitude` all do. Docker Desktop containers cannot use the GPU, so the `-docker` variants are CPU-only there. There is no separate agent to start any more: the API launches the runtime itself. See [MLX on Apple Silicon](docs/providers.md#mlx-on-apple-silicon).
+Macs use Apple's Metal GPU, not NVIDIA CUDA, so run the servers natively: `ollama`, `llamacpp` (Metal), `mlx_lm`, `vllm_mlx`, `freetoken-metal`, `omlx` and `magnitude` all do. Docker Desktop containers cannot use the GPU, so the `-docker` variants are CPU-only there. The API launches the runtime itself. See [MLX on Apple Silicon](docs/providers.md#mlx-on-apple-silicon).
 
 Compatible local providers share the model cache under `models/`. See
 [models and downloads](docs/providers.md#models-and-downloads)
@@ -190,7 +197,10 @@ The bundled common-task catalogue, with a short description of each task, is in 
 
 Load tests measure serving performance under concurrent requests. An experiment can
 run the same test at several concurrency levels and record latency, time to first
-token, output speed, throughput, and errors for every model and provider.
+token (both the *reasoning* TTFT, for the first generated token, and the *perceived* TTFT, for
+the first visible answer token), output speed, throughput, errors, the server's RAM and VRAM
+(in GB; one "RAM GPU" column on unified-memory machines, the VRAM column only when some result
+has a value), CPU % and GPU load for every model and provider.
 
 Configure them with the `load_testing` section in an experiment definition. Each
 named mode can contain prompt text directly or point to a UTF-8 Markdown/text file:
@@ -206,7 +216,7 @@ load_testing:
 ```
 
 See [load testing](docs/load_testing.md) for the full configuration, metrics, and
-interpretation guidelines.
+interpretation guidelines, including the [RAM and VRAM columns](docs/load_testing.md#ram-and-vram-columns).
 
 Generation parameters such as temperature, nucleus sampling, token limits, and
 penalties are documented in [generation settings](docs/generation.md).
@@ -221,7 +231,7 @@ runs `lm-evaluation-harness`. Results contain the benchmark metrics, execution
 metadata, logs, and the exact provider and generation configuration used.
 
 ```text
-Web dashboard or `bench` CLI
+Web dashboard or `llm-bench` CLI
               |
               v
         FastAPI application
@@ -240,7 +250,7 @@ combination. Each job sends concurrent streaming requests and records TTFT,
 latency, throughput, output speed, and errors.
 
 ```text
-Web dashboard or `bench` CLI
+Web dashboard or `llm-bench` CLI
               |
               v
         FastAPI application
@@ -263,7 +273,7 @@ apps/                 Things a person uses
   cli/                `llm-bench` command-line client
   web/                React dashboard
 core/                 Provider-independent execution
-  runner/             lm-evaluation-harness invocation and result parsing
+  runner/             lm-evaluation-harness invocation, load-test runner, memory/CPU sampling
   scheduler/          Job ordering, parallelism, and failure isolation
 infrastructure/       Adapters and operational assets
   launchers/          One YAML per server: the command that serves a model
@@ -288,30 +298,37 @@ tests/                Launcher, download, scheduler and experiment regression te
 ## Everyday commands
 
 ```bash
-# Inspect provider types and harness tasks.
+# Inspect launcher templates, harness tasks and (for an endpoint that is already running) its models.
 llm-bench providers list
 llm-bench benchmarks list
+llm-bench models list -p openai_compatible --endpoint http://localhost:8080/v1
+
+# Check an experiment file, and fetch its models before running (no API needed).
+llm-bench experiment validate experiments/my-comparison.yaml
+llm-bench experiment download experiments/my-comparison.yaml
 
 # Create, run, inspect, or cancel an experiment.
 llm-bench experiment create experiments/my-comparison.yaml
-llm-bench experiment run <experiment-id>
+llm-bench experiment run <experiment-id-or-file> [--overwrite] [--no-watch]
+llm-bench experiment list
 llm-bench experiment status <experiment-id>
-llm-bench experiment logs <experiment-id> <job-id>
+llm-bench experiment logs <experiment-id> <job-id> [--tail 200]
 llm-bench experiment cancel <experiment-id>
 
-# Inspect persisted results.
+# Inspect persisted benchmark results; open the dashboard (BENCHLAB_WEB_URL, default http://localhost:3000).
 llm-bench results list
 llm-bench results show <model>
+llm-bench dashboard
 ```
 
 The CLI is a REST client: it expects an API service at `BENCHLAB_API_URL` (default: `http://localhost:8000/api/v1`). The web interface offers the same core workflow. Interactive API documentation is at `http://localhost:8000/docs`.
 
 ## Data and configuration
 
-BenchLab supports two persistence backends, selectable with
+The framework supports two persistence backends, selectable with
 `BENCHLAB_PERSISTENCE`:
 
-- `json` (default): readable files on disk, compatible with existing data.
+- `json` (default): readable files on disk.
 - `sqlite`: one local database file containing experiments and all results.
 
 For JSON explicitly:
@@ -326,7 +343,7 @@ The JSON layout is:
 experiments/<id>.json                 experiment definition, jobs, and status
 results/benchmarks/<model>.json       benchmark result history per model
 results/load_testing/<model>.json     load-testing result history per model
-logs/<experiment>/<job>.log           lm-evaluation-harness output
+logs/<experiment>/<job>.log           per-job log (harness output; a summary for load tests)
 ```
 
 To store experiment state plus benchmark and load-testing results in one local
@@ -338,13 +355,11 @@ export BENCHLAB_PERSISTENCE=sqlite
 export BENCHLAB_SQLITE_PATH=/data/benchlab.db
 ```
 
-The REST API, CLI, and web interface use the same persistence contract, so no
-interface changes are needed. JSON remains the default and is not migrated or
-deleted automatically when SQLite is selected; this makes rollback safe. Path
-overrides also include `BENCHLAB_EXPERIMENTS_DIR`, `BENCHLAB_RESULTS_DIR`, and
+The REST API, CLI, and web interface use the same persistence contract. Each backend
+reads only its own data: selecting SQLite does not import or delete existing JSON files. Path
+overrides also include `BENCHLAB_EXPERIMENTS_DIR`, `BENCHLAB_RESULTS_DIR` (with
+`BENCHLAB_BENCHMARK_RESULTS_DIR` and `BENCHLAB_LOAD_TESTING_RESULTS_DIR` for its subfolders) and
 `BENCHLAB_LOGS_DIR`. Downloaded models go to `BENCHLAB_MODELS_DIR` (default `models/`).
-Experiments saved by an older version, with `type:` instead of `launcher_template:`, no
-longer load and are skipped; rewrite their YAML to run them again. Their results are kept.
 Launcher templates live in [`infrastructure/launchers/`](infrastructure/launchers/).
 
 ## Further reading

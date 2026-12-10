@@ -1,20 +1,22 @@
 # Magnitude (https://magnitude.dev): inference engine for everyday Macs and PCs.
 # Checked against magnitude 0.3.25 (CLI help, bundled docs and the API of a
-# running service; the server itself was not started by us):
+# running service, and a real load test through llm-bench):
 #  * `magnitude serve` has no options. It always listens on 127.0.0.1:10100 and
 #    only ONE Magnitude serves per computer (the desktop app or a background
 #    service wins; a second `serve` just waits). Stop the app or service first:
 #    `magnitude status` shows who owns the port. The launcher refuses to start
 #    while the port is busy and says so.
 #  * API at /inference/v1, health at /health. Models are listed as
-#    hf:<owner>/<repo>/<quant>/<file>.gguf; the framework matches
-#    `owner/repo:QUANT` to that id and sends the listed one.
+#    hf:<owner>/<repo>/<quant>/<file>.gguf (in pieces) or hf:<owner>/<repo>/<file>.gguf
+#    (a single file); the framework matches `owner/repo:QUANT` to that id and sends the
+#    listed one.
 #  * `magnitude models pull <owner/repo[:QUANT]>` fetches a model into
 #    ~/.magnitude/models once the service is up (it never starts one).
 #  * No flag or setting is documented for concurrency, the context window (only
 #    `models pull --context` / `models context`) or the prefix cache, so the
 #    results record all three as "not configurable". Its load tests may
-#    therefore benefit from a cache the other runtimes have switched off.
+#    therefore benefit from a cache that cannot be switched off (as with ollama
+#    and freetoken-metal).
 name: magnitude
 description: Magnitude server shared by every model of the experiment.
 command: magnitude serve

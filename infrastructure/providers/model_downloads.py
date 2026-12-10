@@ -105,7 +105,7 @@ def _option_flag(extra_args: Sequence, flag: str) -> Optional[str]:
 def _huggingface_hub():
     """``huggingface_hub``, with a fast-transfer setting this environment cannot honour switched off.
 
-    The API now runs in your own shell, so ``HF_HUB_ENABLE_HF_TRANSFER=1`` (a common
+    The API runs in your own shell, so ``HF_HUB_ENABLE_HF_TRANSFER=1`` (a common
     line in a profile) reaches it even when ``hf_transfer`` is not installed in
     its environment, and every download would then fail with an opaque error.
     """

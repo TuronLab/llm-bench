@@ -6,7 +6,7 @@
 # Local launchers use the provider's own name (`vllm`, `llamacpp`, `ollama`,
 # `freetoken`); the Docker variants add `-docker`. Their identifiers are
 # listed once, under the launcher name, and the models are downloaded for you
-# into ./models (override with BENCHLAB_MODELS_DIR).
+# into ./models (override with BENCHLAB_MODELS_DIR; Magnitude keeps its own store).
 name: qwen-everywhere
 description: "Qwen3 8B on every runtime available on this machine."
 
@@ -26,7 +26,7 @@ models:
       ollama: qwen3:8b
       mlx_lm: mlx-community/Qwen3-8B-4bit
       omlx: mlx-community/Qwen3-8B-4bit
-      magnitude: qwen3-8b          # a name from https://magnitude.dev/models
+      magnitude: Qwen/Qwen3-8B-GGUF:Q4_K_M   # a Hugging Face GGUF reference
   - name: smollm-135m
     serve:
       mlx_lm: mlx-community/SmolLM-135M-Instruct-4bit

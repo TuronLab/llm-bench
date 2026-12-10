@@ -12,7 +12,6 @@ models:
 load_testing:
     concurrent_users: [1, 2, 4, 8]
     modes:
-      # The original normal load test, now named explicitly.
       - name: load
         input: "file://./experiments/inputs/load-testing-load-prompt.md"
       # The prompt itself contains a long casebook; allow a long response.

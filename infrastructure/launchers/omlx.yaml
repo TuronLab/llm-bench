@@ -1,7 +1,7 @@
 # oMLX (https://github.com/jundot/omlx): MLX inference server for Apple Silicon.
 # One server serves every model of the experiment from <models dir>/omlx, where
-# the framework places each MLX model it downloads (the served id is the
-# directory name, i.e. the repository's basename).
+# the framework places each MLX model it downloads (the directory name,
+# <org>--<repo>, is the served id).
 #
 # Checked against omlx 0.8.5:
 #  * oMLX SAVES every CLI flag into settings.json under its --base-path

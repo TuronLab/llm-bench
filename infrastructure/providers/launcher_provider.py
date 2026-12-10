@@ -80,16 +80,25 @@ def _as_path(value: str) -> str:
 def _listed_under(identifier: str, served_ids: Sequence[str]) -> list[str]:
     """Ids listed inside the Hugging Face repository or quantization ``identifier`` names.
 
-    Magnitude lists a GGUF as ``hf:<owner>/<repo>/<quant>/<file>.gguf``, so
-    ``owner/repo:QUANT`` names the files under that path. Several matches
+    Magnitude lists a GGUF in pieces as ``hf:<owner>/<repo>/<quant>/<file>.gguf``
+    and one in a single file as ``hf:<owner>/<repo>/<file>.gguf``, with the
+    quantization only in the file name. ``owner/repo:QUANT`` names the files
+    under the first path or the ones of that repository whose name carries
+    exactly that quantization (``Q4_K`` is not ``Q4_K_M``). Several matches
     (a repository with no quantization given) are returned as they are, for the
     caller to refuse: guessing would benchmark the wrong file.
     """
     if "/" not in identifier:
         return []
     prefix = _as_path(identifier)
+    listed = [served for served in served_ids
+              if _as_path(served) == prefix or _as_path(served).startswith(f"{prefix}/")]
+    repository, _, quantization = identifier.lower().removeprefix("hf:").partition(":")
+    if listed or not quantization:
+        return listed
+    in_name = re.compile(rf"(?<![a-z0-9_]){re.escape(quantization)}(?![a-z0-9_])")
     return [served for served in served_ids
-            if _as_path(served) == prefix or _as_path(served).startswith(f"{prefix}/")]
+            if _as_path(served).startswith(f"{repository}/") and in_name.search(_as_path(served).rsplit("/", 1)[-1])]
 
 
 def match_served_id(identifier: str, served_ids: Sequence[str], allow_single: bool) -> Optional[str]:

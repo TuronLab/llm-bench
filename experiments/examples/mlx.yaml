@@ -2,7 +2,7 @@ name: mlx-smoke
 providers:
   - launcher_template: mlx_lm  # or vllm_mlx
     # options:
-    #   extra_args: ["--kv-bits", "4"]
+    #   extra_args: ["--continuous-batching"]  # vllm_mlx; extra flags of the server
     #   vision_models: [mlx-community/your-vision-model]  # vllm_mlx
 models:
   - mlx-community/SmolLM-135M-Instruct-4bit

@@ -83,8 +83,7 @@ class ProviderConfig:
     """
 
     name: str
-    # The launcher template name (or the name of a custom command): the value
-    # stored in the results' provider column.
+    # The launcher template name: the value stored in the results' provider column.
     type: str
     options: dict[str, Any] = dataclasses.field(default_factory=dict)
     # The resolved launcher template. When omitted, the built-in template

@@ -154,10 +154,10 @@ MANAGED_FAMILIES = ("llamacpp", "vllm", "freetoken", "freetoken-metal", "vllm_ml
                     "omlx", "magnitude", "ollama", "remote")
 
 # Families with no flag to bound the context window.
-NO_CONTEXT_FLAG_FAMILIES = ("vllm_mlx", "mlx_lm", "omlx", "magnitude", "remote")
+NO_CONTEXT_FLAG_FAMILIES = ("vllm_mlx", "mlx_lm", "omlx", "magnitude", "ollama", "remote")
 
 # Families with no flag to set how many requests are decoded at once.
-NO_USERS_FLAG_FAMILIES = ("magnitude", "remote")
+NO_USERS_FLAG_FAMILIES = ("magnitude", "ollama", "remote")
 
 # Families whose prefix cache has no documented switch: all that can be said of
 # a result is that its cache could not be turned off.

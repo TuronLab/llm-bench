@@ -1,11 +1,8 @@
 """
 Single source of truth for where persistent data lives on disk.
 
-Only experiment definitions, results, and (optionally) logs are ever written
-outside of ephemeral container filesystems. All paths are overridable via
-environment variables so the same code works identically whether it's
-running in the API container, the CLI container, or bare-metal during
-development.
+Only experiment definitions, results, logs and downloaded models are written to
+disk. All paths are overridable via environment variables.
 """
 
 from __future__ import annotations

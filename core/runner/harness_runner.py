@@ -3,8 +3,8 @@ Thin orchestration layer around `lm-evaluation-harness`.
 
 This module deliberately contains NO benchmarking logic of its own -- it
 only builds the correct `lm_eval` CLI invocation for a given provider/model/
-benchmark combination, executes it as a subprocess (inside the runner
-container), captures its JSON output, and normalizes it into a
+benchmark combination, executes it as a subprocess (on this machine, as a child of
+the API), captures its JSON output, and normalizes it into a
 `BenchmarkResult`. All actual evaluation logic lives inside
 lm-evaluation-harness itself, exactly as required.
 """

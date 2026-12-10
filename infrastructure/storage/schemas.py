@@ -153,16 +153,24 @@ class ModelSpec(BaseModel):
 
 
 class LoadTestingConfig(BaseModel):
-    """Load-test settings. Every mode and concurrency level becomes one job per model."""
+    """Load-test settings. Every mode and concurrency level becomes one job per provider and model."""
 
     concurrent_users: list[Annotated[int, Field(ge=1)]] = Field(
         ..., min_length=1, description="Concurrent users to test"
     )
     modes: list["LoadTestingModeConfig"] = Field(default_factory=list)
-    max_output_tokens: int = Field(default=128, ge=1)
-    requests_per_user: int = Field(default=1, ge=1)
-    temperature: float = Field(default=0, ge=0)
-    timeout_seconds: float = Field(default=120, gt=0)
+    max_output_tokens: int = Field(
+        default=128, ge=1,
+        description="max_tokens of each request; overrides generation.max_tokens, and a mode's own value overrides it",
+    )
+    requests_per_user: int = Field(
+        default=1, ge=1, description="Requests each user sends: total at a level = concurrent_users x this"
+    )
+    temperature: float = Field(default=0, ge=0, description="Overrides generation.temperature when set")
+    timeout_seconds: float = Field(
+        default=120, gt=0,
+        description="HTTP timeout: longest wait to connect or for the next streamed bytes, not the total request time",
+    )
 
     @model_validator(mode="after")
     def validate_modes(self) -> "LoadTestingConfig":
@@ -426,7 +434,7 @@ class BenchmarkResult(BaseModel):
 
 
 class LoadTestingResult(BaseModel):
-    """One load-test measurement for a model/provider/concurrency level."""
+    """One load-test measurement for a model/provider/mode/concurrency level; memory metrics are in bytes."""
 
     model: str
     provider: str

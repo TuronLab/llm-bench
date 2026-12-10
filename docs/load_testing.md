@@ -6,9 +6,17 @@ when several requests are active at the same time. It is a burst test: it
 compares configured concurrency levels, rather than simulating a sustained
 production traffic pattern.
 
+The servers under test are started locally by the API from launcher templates
+(`infrastructure/launchers/*.yaml`), one process (or container) per model for most
+launchers and one shared server for Ollama, oMLX and Magnitude; `openai_compatible` points
+at an endpoint that is already running, and `huggingface` runs inside the harness and cannot
+be load-tested. Before the first measurement of a model the runner sends one 1-token request
+so loading is never part of a result. To fetch the models before a long run, without the API,
+use `llm-bench experiment download FILE...` (see [providers](providers.md#models-and-downloads)).
+
 ## Configuration
 
-The `load_testing` section creates one job for every model, named mode, and
+The `load_testing` section creates one job for every provider, model, named mode, and
 value in `concurrent_users`:
 
 ```yaml
@@ -35,6 +43,13 @@ generation:
   presence_penalty: 0
   seed: 42
 ```
+
+Defaults and rules: `concurrent_users` is required (integers of 1 or more) and at least one
+mode is required (names unique, lowercase `[a-z0-9][a-z0-9_-]*`); `max_output_tokens` 128 (a mode's
+own value wins), `requests_per_user` 1, `temperature` 0, `timeout_seconds` 120, `input_repetitions` 1.
+`timeout_seconds` is the longest the client waits to connect or for the next streamed bytes, not
+the total request time: it bounds TTFT and any stall mid-stream, so a long-context run needs it
+above its expected TTFT. A mode's `image` is a `file://` PNG, JPEG, WebP or GIF.
 
 Each mode's `input` can be literal text or a UTF-8 `.txt`/`.md` `file://` URI.
 `input_repetitions` can repeat a prompt to extend the context. The bundled
@@ -84,12 +99,14 @@ in the experiment design.
 
 Four environment variables, read by the API process (for example from `.env`
 with `uvicorn --env-file .env`), configure every launched server the same way.
-Set them before starting the API:
+Set them before starting the API (`llm-bench experiment validate` and `download` run in your
+shell and read `MAX_MEMORY` from it, not from the API; the refusal of `ENABLE_PREFIX_CACHE=true`
+comes from the API when an experiment is created and again when it runs):
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `MAX_CONCURRENT_USERS` | unset | Requests the server decodes at once. Set it to at least the highest `concurrent_users` value; otherwise the runtime's own default applies and the extra users queue. When set it overrides `max_running_requests`. |
-| `MAX_CONTEXT_LENGTH` | unset | Tokens (prompt plus output) each user can use. Unset leaves each runtime's own default; servers that size the KV cache from free memory (llama.cpp with `--fit`, FreeToken) then serve users in batches if they do not all fit, which is what the test measures. Pin it to make that limit explicit. It overrides `context_length` and `max_seq_len_override`. |
+| `MAX_CONCURRENT_USERS` | unset | Requests the server decodes at once. Set it to at least the highest `concurrent_users` value; otherwise the runtime's own default applies and the extra users queue. When set it overrides the `max_concurrent_users` option. |
+| `MAX_CONTEXT_LENGTH` | unset | Tokens (prompt plus output) each user can use. Unset leaves each runtime's own default, except llama.cpp (`llamacpp`, `llamacpp-docker`), whose launchers default to 4096 tokens per user: set it (for example 65536) for the `long-context` mode. Servers that size the KV cache from free memory (FreeToken) then serve users in batches if they do not all fit, which is what the test measures. Pin it to make that limit explicit. It overrides the `context_length` option. |
 | `ENABLE_PREFIX_CACHE` | `false` | Every user sends the same prompt, so a prefix cache would let nearly all requests skip prefill and the test would measure the cache instead of the server. **Every launcher starts with its cache off**, and `true` is refused (HTTP 422) for any experiment with a `load_testing` section; it only applies to benchmarks without load testing. |
 | `MAX_MEMORY` | unset | Memory each launched server may use, in GB (`16`, `16GB`) or as a share of the device (`50%`). See [memory limit](#memory-limit). Unset leaves every server uncapped. It overrides the `memory_limit` option. |
 
@@ -102,8 +119,8 @@ Set them before starting the API:
 | `vllm_mlx` | `--continuous-batching` and `N` for `--max-num-seqs`, `--prefill-batch-size`, `--completion-batch-size` | None: `--max-kv-size` silently evicts the start of long prompts, so it is not used | `--disable-prefix-cache` |
 | `mlx_lm` | `--decode-concurrency N` | None | `--prompt-cache-size 1`; it cannot be fully disabled, so prefill may be optimistic |
 | `omlx` | `--max-concurrent-requests N` | No flag; its default `max_context_window` is 32,768 (see [oMLX](providers.md#omlx)) | `--no-cache` (its paged SSD cache, on by default) |
-| `magnitude` | No flag is documented | No flag is documented | No flag is documented |
-| `ollama`, `ollama-docker` | Not set by the launcher | Not set by the launcher | Ollama has no setting for it; recorded as `not configurable` |
+| `magnitude` | No flag is documented | No flag is documented | No flag is documented; recorded as `not configurable` |
+| `ollama`, `ollama-docker` | Not set by the launcher; recorded as `not configurable` | Not set by the launcher; recorded as `not configurable` | Ollama has no setting for it; recorded as `not configurable` |
 | `openai_compatible` | A remote endpoint is not ours to configure | Not ours to configure | Not ours to configure; recorded as `not configurable` |
 
 ### The prefix cache is off by default
@@ -166,8 +183,8 @@ not whether a repeated prompt is answered from it.
 
 The effective values are stored with every result and appear in the
 **Metadata** column of the load-testing table as `max_concurrent_users`,
-`max_context_length` and `prefix_cache`, so a queued or cache-assisted run is never mistaken for a
-clean one. Results with different values are shown as separate rows. A setting a
+`max_context_length`, `prefix_cache` and `memory_limit`, so a queued, cache-assisted or capped run
+is never mistaken for a clean one. Results with different values are shown as separate rows. A setting a
 server cannot be given is stored as "not configurable", never as a
 value that was not applied.
 
@@ -180,7 +197,9 @@ comparable on the same budget and lets a big machine simulate a smaller one.
 Unset, every server uses whatever it needs.
 
 What "the device" is depends on what the runtime allocates: GPU runtimes are
-capped against GPU memory, CPU and unified-memory runtimes against RAM.
+capped against GPU memory, CPU and unified-memory runtimes against RAM. For the Docker
+launchers a percentage is a share of the memory the Docker engine has (on a Mac, its VM's), not of
+the host's, and a GB value above it is refused.
 
 | Launcher | How the cap is applied | Capped |
 | --- | --- | --- |
@@ -206,12 +225,13 @@ satisfied (more GB than the device has, a share too small to round to anything,
 or a percentage of a device whose size is unknown) fails the provider with that
 explanation instead of starting. `MAX_MEMORY=50` means 50 GB, not 50%: on a 36 GB
 machine it is refused instead of being recorded as a cap that caps nothing. Every
-result records the applied cap, or `none`, in its metadata.
+result of a launched server records the applied cap, or `none`, in its metadata;
+`openai_compatible` results carry no `memory_limit` entry (the warning is the only trace).
 
-For `vllm` the cap replaces the `gpu_memory_utilization` option: setting
+For `vllm` and `vllm-docker` the cap replaces the `gpu_memory_utilization` option: setting
 `memory_limit` next to it is rejected, and `MAX_MEMORY` from the environment
-overrides it with a warning; the `*-docker` caps are Docker flags placed before the image
-name, so `extra_args` (which come after it) cannot override them, and the
+overrides it with a warning; the `llamacpp-docker` and `ollama-docker` caps are Docker flags
+placed before the image name, so `extra_args` (which come after it) cannot override them, and the
 runtimes' own memory flags are refused in load tests (see above).
 
 Two ideas this does not implement: a software watchdog that kills a server which
@@ -222,17 +242,22 @@ defeat caches that have no switch (Ollama, Magnitude, FreeToken-metal).
 
 The memory columns of the dashboard table show **gigabytes**, not percentages
 (1 GB = 2^30 bytes, the same unit as `MAX_MEMORY`), each with a `+` expander for
-peak and p95:
+peak, p95 and delta (final minus initial usage):
 
 - **RAM** is the memory of the server's own processes (or its container).
 - **VRAM** is the memory the server holds on a dedicated GPU (NVIDIA). It is a
   separate column only when at least one result has a value; with no dedicated
   GPU (a Mac, a CPU-only run) the column is not shown.
-- On unified-memory systems (Apple Silicon, DGX Spark) RAM and GPU memory are
-  the same pool, so there is one column whose header reads **RAM GPU** (the two
-  words stacked). If a
-  table mixes unified and non-unified systems, the header stays *RAM* and each
-  unified value is marked *(RAM+GPU)*.
+- On unified-memory systems (macOS natively; any other host whose provider sets
+  `memory_type: unified`, for example a DGX Spark) RAM and GPU memory are the same
+  pool, so there is one column whose header reads **RAM GPU** (the two words
+  stacked). If a table mixes unified and non-unified results, the header stays *RAM*
+  and each unified value is marked *(RAM+GPU)*.
+
+The result JSON stores these in **bytes**: `memory_{mean,peak,p95,delta}_bytes` and
+`gpu_memory_{mean,peak,p95,delta}_bytes`, plus `memory_type` (`Unified`, `Separate` or
+`Unknown`), `memory_source`, `memory_samples` and `memory_interval_seconds` (0.25). On macOS
+RAM is the process-tree physical footprint, on Linux the summed RSS (a container: `docker top`).
 
 ## CPU and GPU consumption
 
@@ -264,6 +289,16 @@ used, so the groups of users can be compared, not just the totals.
 They appear as the *CPU avg* and *GPU load avg* columns of each concurrency
 level of the dashboard table, with `+` expanders for peak and p95.
 
+## The dashboard table
+
+Per concurrency level the table shows *TTFT (reasoning)* p50, *TTFT (perceived)* p50, *Latency p95*,
+*Perceived tok/s*, *Total output tok/s*, *RAM avg* (headed *RAM GPU avg* on unified memory; `+` adds
+peak, p95 and delta), *VRAM avg* (only if some result has dedicated-GPU memory), *CPU avg* and
+*GPU load avg* (`+` adds peak and p95) and *Errors* (failed/total). A trailing `*` on a throughput
+means the token count was estimated. The Metadata column also lists the host's `ram_gb`, `cpu`,
+`cpu_count` and `gpu` (the machine's totals, not the server's); rows that differ in any metadata value
+are separate rows.
+
 ## How requests are made
 
 The runner uses a `ThreadPoolExecutor` with `max_workers=concurrent_users`.
@@ -281,16 +316,20 @@ Each text task sends an HTTP `POST` request to the provider's
   "messages": [{"role": "user", "content": "prompt"}],
   "max_tokens": 128,
   "temperature": 0,
+  "top_p": 1,
   "stream": true,
   "stream_options": {"include_usage": true}
 }
 ```
 
+`max_tokens` and `temperature` follow the override rule above (defaults 128 and 0); `top_p` defaults
+to 1, and `top_p`, `seed`, `frequency_penalty` and `presence_penalty` from `generation` are sent when set.
+
 The response is consumed as Server-Sent Events. Content from each streamed
 delta is accumulated until `[DONE]`. If the provider reports
 `completion_tokens`, that usage value is used. Otherwise, output tokens are
-estimated with `len(text.split())`, and the result is marked with
-`tokens_estimated: true`. Vision modes use the same metrics, with an
+estimated as the number of whitespace-separated words of the streamed reasoning plus answer text,
+and the result is marked with `tokens_estimated: true`. Vision modes use the same metrics, with an
 OpenAI-compatible text and `image_url` content array.
 
 ## Per-request measurements
@@ -318,12 +357,15 @@ latency, TTFT, or speed aggregates.
 
 ## Aggregated metrics
 
-The runner produces the following summary for each model/provider/concurrency
+The runner produces the following summary for each model/provider/mode/concurrency
 level:
 
 - `requests`: total requests submitted for the level.
 - `successful_requests` and `failed_requests`: request outcome counts.
 - `error_rate`: `failed_requests / requests`.
+- `tokens_estimated`: `true` when any successful request lacked `completion_tokens` usage.
+- `errors`: the first five error messages of the level (not deduplicated); for an incompatible
+  vision run, `["Incompatible: <reason>"]` and null numeric metrics.
 - `wall_time_seconds`: time from starting the burst measurement until all
   submitted tasks have completed.
 - `ttft_mean_seconds`, `ttft_p50_seconds` and `ttft_p95_seconds`: mean, median
@@ -365,8 +407,9 @@ TTFT and latency.
 
 ## Interpretation and limitations
 
-Results should be compared across concurrency levels using TTFT p95, latency
-p95, error rate, aggregate output throughput, and perceived speed together.
+Results should be compared across concurrency levels using TTFT (the table shows the p50; the p95
+is in the stored result and on the model page), latency p95, error rate, aggregate output
+throughput, and perceived speed together.
 The test is not a sustained load generator and does not model ramp-up, request
 arrival rates, long-running sessions, or a fixed total request count. Very high
 values of `concurrent_users` can also be limited by client threads, operating

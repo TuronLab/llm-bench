@@ -4,8 +4,10 @@ Experiments can define common generation parameters under `generation`. These
 settings are used by benchmark runs (through `gen_kwargs`) and by load tests
 when the provider supports the corresponding OpenAI-compatible request field.
 
-All fields are *optional*. When a field is omitted, the provider or evaluation
-tool uses its own default. Omitted fields are not included in the result's
+All fields are *optional*. In benchmark runs an omitted field uses the evaluation tool's own
+default. Load tests always send `temperature` (0), `top_p` (1) and `max_tokens` (128) unless
+`generation` or `load_testing` set them; `frequency_penalty`, `presence_penalty` and `seed` are
+sent only when set. Omitted fields are not included in the result's
 `extra_conf`, so the displayed configuration only contains values explicitly
 chosen in the experiment.
 
@@ -22,7 +24,7 @@ generation:
 The available parameters are:
 
 - `temperature`: controls randomness. Must be greater than or equal to `0`.
-- `top_p`: nucleus-sampling threshold. Must be between `0` and `1`.
+- `top_p`: nucleus-sampling threshold. Must be greater than `0` and at most `1`.
 - `max_tokens`: maximum number of generated tokens. Must be at least `1`.
 - `frequency_penalty`: penalizes tokens according to how often they have
   already appeared. Accepted range: `-2` to `2`.
@@ -38,4 +40,5 @@ serving options remain under each entry in `providers[].options`.
 > precedence over the corresponding values in `generation`. In particular,
 > `load_testing.temperature` overrides `generation.temperature`, and
 > `load_testing.max_output_tokens` overrides `generation.max_tokens`. If those
-> load-testing fields are omitted, the values from `generation` are used.
+> load-testing fields are omitted, the values from `generation` are used. A mode's own
+> `max_output_tokens` (under `load_testing.modes[]`) overrides both for that mode.

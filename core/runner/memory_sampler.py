@@ -1,4 +1,4 @@
-"""Sample only memory attributed to the managed inference server."""
+"""Sample what the managed inference server consumes (memory, CPU time, GPU load), never host totals."""
 
 from __future__ import annotations
 

@@ -226,6 +226,15 @@ def test_a_remote_endpoint_and_ollama_get_no_flags():
     assert serving_flags("ollama", 4, False, 4096) == []
 
 
+@pytest.mark.parametrize("family", ["ollama", "magnitude", "remote"])
+def test_a_server_that_is_given_no_flags_never_records_users_or_context_it_was_not_given(family):
+    recorded = serving_metadata(family, 8, False, 65536)
+
+    assert serving_flags(family, 8, False, 65536) == []
+    assert recorded["max_concurrent_users"].startswith("not configurable")
+    assert recorded["max_context_length"].startswith("not configurable")
+
+
 # -- environment settings that cannot be used with load tests -----------------------------------
 
 

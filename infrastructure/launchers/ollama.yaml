@@ -1,8 +1,8 @@
 # Ollama run directly on this machine, on its own free port so it never
 # collides with an Ollama you already have running. One server serves every
 # model of the experiment; missing models are pulled once it is up.
-# Models are stored in <models dir>/ollama; to reuse ~/.ollama set
-#   launcher: {env: {OLLAMA_MODELS: /Users/you/.ollama/models}}
+# Models are stored in <models dir>/ollama; to reuse ~/.ollama, copy this file to a launcher of your
+# own and set its OLLAMA_MODELS to /Users/you/.ollama/models.
 name: ollama
 description: Ollama server shared by every model of the experiment.
 command: ollama serve

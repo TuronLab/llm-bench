@@ -287,6 +287,19 @@ def test_a_custom_image_is_not_built(monkeypatch, fake_docker, running):
     ("unsloth/Qwen-GGUF", ["hf:unsloth/Qwen-GGUF/Q4/a.gguf"], False, "hf:unsloth/Qwen-GGUF/Q4/a.gguf"),
     # A repository that merely starts with the same letters is a different one.
     ("unsloth/Qwen", ["hf:unsloth/Qwen-GGUF/Q4/a.gguf"], False, None),
+    # A GGUF that is a single file is listed flat: the quantization is only in the file name.
+    ("unsloth/Inkling-GGUF:UD-Q4_K_XL",
+     ["hf:unsloth/Inkling-GGUF/Inkling-UD-Q8_K_XL.gguf", "hf:unsloth/Inkling-GGUF/Inkling-UD-Q4_K_XL.gguf"],
+     False, "hf:unsloth/Inkling-GGUF/Inkling-UD-Q4_K_XL.gguf"),
+    ("unsloth/Inkling-GGUF:Q4_K_XL", ["hf:unsloth/Inkling-GGUF/Inkling-UD-Q4_K_XL.gguf"], False,
+     "hf:unsloth/Inkling-GGUF/Inkling-UD-Q4_K_XL.gguf"),
+    # A quantization that is only the beginning of another one is a different file...
+    ("unsloth/Inkling-GGUF:Q4_K", ["hf:unsloth/Inkling-GGUF/Inkling-Q4_K_M.gguf"], False, None),
+    # ...the same name in another repository is not it...
+    ("unsloth/Inkling-GGUF:Q4_K_M", ["hf:other/Inkling-GGUF/Inkling-Q4_K_M.gguf"], False, None),
+    # ...and two files with that quantization are ambiguous: no guess.
+    ("unsloth/Inkling-GGUF:Q4_K_M",
+     ["hf:unsloth/Inkling-GGUF/a-Q4_K_M.gguf", "hf:unsloth/Inkling-GGUF/b-Q4_K_M.gguf"], False, None),
 ])
 def test_served_ids_are_matched_to_the_requested_model(identifier, ids, single, expected):
     assert match_served_id(identifier, ids, allow_single=single) == expected

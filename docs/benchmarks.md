@@ -32,6 +32,6 @@ uv run llm-bench benchmarks list
 
 ## Choosing a benchmark set
 
-Use more than one task when comparing models. A small smoke test such as `arc_easy` and `boolq` is useful to validate configuration, but it is not a final comparison. Keep the same tasks, few-shot setting, and `limit` value for every candidate; a limited run should only be compared with another run using the same limit.
+Use more than one task when comparing models. A small smoke test such as `gsm8k` with `limit: 20` is useful to validate configuration, but it is not a final comparison. Servers are evaluated through the chat-completions API, which provides no token log-likelihoods, so multiple-choice tasks (for example `mmlu`, `arc_easy`, `hellaswag`, `boolq`) need the `huggingface` launcher; use generation tasks (`gsm8k`, `truthfulqa_gen`, ...) for launched servers and remote endpoints. Keep the same tasks, few-shot setting, and `limit` value for every candidate; a limited run should only be compared with another run using the same limit.
 
 Some tasks need additional dependencies, datasets, credentials, or a capable code-execution setup. The harness reports such failures in the corresponding job log without stopping the rest of the experiment.

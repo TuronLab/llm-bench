@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from importlib.metadata import PackageNotFoundError, version
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -37,17 +38,25 @@ async def lifespan(_app: FastAPI):
     await asyncio.to_thread(stop_all)
 
 
+def _version() -> str:
+    """Version of the installed package, so the API docs never go stale."""
+    try:
+        return version("llm-benchmarking-framework")
+    except PackageNotFoundError:
+        return "0.0.0"
+
+
 app = FastAPI(
     lifespan=lifespan,
     title=settings.APP_NAME,
-    version="1.0.0",
+    version=_version(),
     description=(
-        "REST API for orchestrating LLM benchmarking experiments across "
-        "multiple inference providers using lm-evaluation-harness."
+        "REST API for orchestrating LLM benchmarks and load tests on inference servers "
+        "launched from YAML templates, using lm-evaluation-harness."
     ),
 )
 
-# The API can start local processes (an experiment's `command`), so it answers
+# The API can start local processes (the command of a launcher template), so it answers
 # only to the dashboard's origins, never to credentials, and only under local
 # host names: a web page cannot call it, and DNS rebinding does not get through.
 app.add_middleware(

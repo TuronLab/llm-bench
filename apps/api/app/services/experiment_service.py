@@ -78,8 +78,8 @@ from infrastructure.storage.schemas import (
 logger = logging.getLogger("benchlab.services.experiments")
 
 # Tracks the in-memory Scheduler for each currently-running experiment so
-# `cancel_experiment` can signal it. Experiment *history* still lives on
-# disk via `experiment_store`; this is purely a runtime index.
+# `cancel_experiment` can signal it. Experiments themselves live in
+# `experiment_store`; this is purely a runtime index.
 _active_schedulers: dict[str, Scheduler] = {}
 _active_lock = threading.Lock()
 
@@ -716,11 +716,9 @@ def _load_testing_job_name(mode: str, concurrent_users: int) -> str:
 
 
 def _load_testing_job_parts(value: str) -> tuple[str, int]:
-    """Parse current jobs and the pre-modes ``load_testing-<users>`` shape."""
-    if value.startswith("load_testing:"):
-        _, mode, users = value.split(":", 2)
-        return mode, int(users)
-    return "load", int(value.removeprefix("load_testing-"))
+    """The mode and the number of users in a ``load_testing:<mode>:<users>`` job name."""
+    _, mode, users = value.split(":", 2)
+    return mode, int(users)
 
 
 def _write_load_testing_log(job: JobRecord, result) -> None:
