@@ -1,0 +1,19 @@
+# Ollama in a container. On a Mac the container has no GPU access; use the
+# local `ollama` launcher there. For NVIDIA set gpus: all.
+name: ollama-docker
+description: Ollama server in a Docker container, shared by every model.
+command: >-
+  docker run --rm --name {container_name} -p 127.0.0.1:{port}:11434 --gpus {gpus}
+  {memory_flags}
+  -v {models_dir}/ollama:/root/.ollama
+  {image}
+multi_model: true
+serving: ollama
+memory_limit: docker        # MAX_MEMORY becomes docker --memory (a hard cap, no swap)
+download: ollama
+requires: [docker]
+install_hint: "Install Docker (https://docs.docker.com/get-docker/) and start it"
+vision_probe: ollama
+options:
+  image: ollama/ollama:latest
+  gpus: null         # --gpus value, e.g. all; null runs without GPUs

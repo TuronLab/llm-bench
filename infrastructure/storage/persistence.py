@@ -1,7 +1,7 @@
 """Backend selection and SQLite adapters.
 
 Set ``BENCHLAB_PERSISTENCE=sqlite`` to use one local database. The default is
-``json`` for backwards compatibility with existing installations.
+``json``: one file per experiment and per result.
 """
 
 from __future__ import annotations

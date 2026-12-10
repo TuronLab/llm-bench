@@ -4,12 +4,12 @@ Experiment orchestration service.
 This is where the end-to-end workflow described in the project spec is
 implemented:
 
-    1. Launch the required provider container.
-    2. Wait until the server is ready.
-    3. Execute lm-evaluation-harness for every (model, benchmark) pair.
-    4. Store the results.
-    5. Stop the provider container (unless `keep_alive` is set).
-    6. Continue with the next task.
+    1. Download the models each launcher needs (shared models directory).
+    2. Start the server by running its launcher command on this machine.
+    3. Wait until it answers the OpenAI-compatible API.
+    4. Execute the benchmarks / load tests for every (model, benchmark) pair.
+    5. Store the results.
+    6. Stop the server and continue.
 
 Fault isolation
 ----------------
@@ -20,14 +20,13 @@ experiment. Three layers enforce this:
     benchmark) job in a try/except -- a job that raises is marked FAILED and
     the scheduler moves on to the next job (see core/scheduler/scheduler.py).
 
-  * Model-level: some providers (vLLM, llama.cpp) can only serve a single
-    model per running instance, so the framework starts/stops a fresh
-    provider instance *per model* for those. If launching the provider for
-    model X fails (bad checkpoint, OOM, port conflict, ...), only model X's
-    jobs are marked FAILED with the captured error; the loop continues to
-    the next model with a clean provider instance. Providers that can serve
-    several models from one running instance (Ollama, OpenAI-compatible
-    APIs) are started once and reused across all models.
+  * Model-level: servers that serve one model per process (vLLM, llama.cpp,
+    oMLX, ...) are started and stopped *per model*. If a download or the
+    launch for model X fails (bad checkpoint, OOM, port conflict, ...), only
+    model X's jobs are marked FAILED with the captured error; the loop
+    continues to the next model with a clean server. Launchers that serve
+    several models from one process (Ollama, OpenAI-compatible APIs) are
+    started once and reused across all models.
 
   * Experiment-level: the entire run is additionally wrapped in a top-level
     try/except as a last-resort safety net, so an unexpected bug can never
@@ -39,6 +38,11 @@ them to the `Scheduler`, which enforces sequential/parallel semantics and
 per-provider concurrency safety. Job and experiment status transitions are
 persisted immediately so the live monitoring page (which polls the REST
 API) and API service restarts both see consistent state.
+
+A model in the experiment is a catalogue entry: results always carry its
+logical name, while each launcher is told its own identifier for it (a
+Hugging Face id for vLLM, a GGUF reference for llama.cpp, a tag for Ollama).
+A launcher with no identifier for a model has no jobs for it.
 """
 
 from __future__ import annotations
@@ -53,46 +57,52 @@ from core.runner.load_testing_runner import run_load_testing_test
 from core.scheduler.job import ScheduledJob
 from core.scheduler.scheduler import Scheduler
 from infrastructure.providers.base import Provider, ProviderConfig
-from infrastructure.providers.model_cache import host_models_dir, prepare_huggingface_model
+from infrastructure.providers.launcher_templates import resolve_options
+from infrastructure.providers.model_downloads import PreparedModel, prepare_model
+from infrastructure.providers.option_env import referenced_values
 from infrastructure.providers.registry import create_provider
 from infrastructure.storage.experiment_store import experiment_store
 from infrastructure.storage.load_testing_store import load_testing_store
 from infrastructure.storage.result_store import result_store
+from infrastructure.serving import environment_problems, forbidden_load_test_flags
 from infrastructure.storage.schemas import (
     ExperimentDefinition,
     ExperimentRecord,
     ExperimentStatus,
     JobRecord,
     JobStatus,
+    ModelSpec,
+    ProviderSpec,
 )
 
 logger = logging.getLogger("benchlab.services.experiments")
-
-# Provider types that can only serve one model per running instance. For
-# these, the framework must cycle the provider per model. Providers not in
-# this set (ollama, openai_compatible) are assumed capable of serving
-# whichever model each request asks for from a single running instance.
-SINGLE_MODEL_PROVIDER_TYPES = {"freetoken", "vllm", "llamacpp", "mlx_lm", "vllm_mlx", "metal-llamacpp",
-                             "freetoken-metal"}
-
-# Maps a provider type to the option key that carries "which model to serve"
-# for single-model providers, so the service knows which key to override
-# per model in the loop below.
-_MODEL_OPTION_KEY = {
-    "freetoken": "model",
-    "mlx_lm": "model",
-    "vllm_mlx": "model",
-    "freetoken-metal": "model",
-    "vllm": "model",
-    "llamacpp": "model_path",
-    "metal-llamacpp": "model_path",
-}
 
 # Tracks the in-memory Scheduler for each currently-running experiment so
 # `cancel_experiment` can signal it. Experiment *history* still lives on
 # disk via `experiment_store`; this is purely a runtime index.
 _active_schedulers: dict[str, Scheduler] = {}
 _active_lock = threading.Lock()
+
+# (provider instance name, model name) -> what the launcher needs to serve it.
+_Prepared = dict[tuple[str, str], PreparedModel]
+
+
+def _serves_one_model_per_process(spec: ProviderSpec) -> bool:
+    """True for launchers that must be restarted for every model they serve."""
+    template = spec.resolve_template()
+    return template.kind == "server" and not template.multi_model
+
+
+def _model_named(definition: ExperimentDefinition, name: str) -> ModelSpec:
+    return next(model for model in definition.models if model.name == name)
+
+
+def _identifier(definition: ExperimentDefinition, spec: ProviderSpec, model_name: str) -> str:
+    """What ``spec``'s launcher is told to serve for the model called ``model_name``."""
+    identifier = _model_named(definition, model_name).identifier_for(spec.key)
+    if identifier is None:  # Jobs are only created for models the launcher can serve.
+        raise RuntimeError(f"'{spec.key}' has no identifier for model '{model_name}'")
+    return identifier
 
 
 def recover_interrupted_experiments() -> int:
@@ -124,12 +134,16 @@ def _item_signature(
 ) -> dict[str, Any]:
     """Canonical execution signature for one benchmark/load-test item."""
     data = definition.model_dump(mode="json", exclude={"name", "description", "benchmarks"})
-    data["providers"] = [p for p in data["providers"] if (p.get("name") or p["type"]) == provider_name]
-    data["models"] = [model]
+    data["providers"] = [
+        p for p in data["providers"] if (p.get("name") or p.get("launcher_template")) == provider_name
+    ]
+    # What this provider is told to serve, not the whole catalogue entry: serving the model through
+    # another identifier is a different measurement, but another launcher's entry is not.
+    provider = next(spec for spec in definition.providers if spec.instance_name == provider_name)
+    data["models"] = [{"name": model, "identifier": _model_named(definition, model).identifier_for(provider.key)}]
     if data.get("load_testing") is not None:
         data["load_testing"] = dict(data["load_testing"])
         data["load_testing"].pop("concurrent_users", None)
-        data["load_testing"].pop("input", None)
         data["load_testing"]["modes"] = [
             mode for mode in data["load_testing"].get("modes", []) if mode["name"] == load_testing_mode
         ]
@@ -142,128 +156,94 @@ def _item_signature(
     return data
 
 
-def _existing_item_signatures() -> dict[tuple[Any, ...], ExperimentRecord]:
-    matches = {}
+def _servable_pairs(definition: ExperimentDefinition) -> list[tuple[str, str]]:
+    """(provider instance, model name) for every model the provider's launcher can serve."""
+    return [
+        (provider.instance_name, model.name)
+        for provider in definition.providers
+        for model in definition.models
+        if model.identifier_for(provider.key) is not None
+    ]
+
+
+_IN_PROGRESS_JOBS = (JobStatus.PENDING, JobStatus.STARTING_PROVIDER, JobStatus.RUNNING)
+
+
+def _is_settled(record: ExperimentRecord, job: JobRecord) -> bool:
+    """A completed job, or one that an experiment which is running right now is going to run."""
+    if job.status == JobStatus.COMPLETED:
+        return True
+    return record.status in (ExperimentStatus.QUEUED, ExperimentStatus.RUNNING) and job.status in _IN_PROGRESS_JOBS
+
+
+def _existing_item_signatures() -> dict[tuple[Any, ...], list[ExperimentRecord]]:
+    """Experiments that already hold each item, per item. A failed, cancelled or never-run item does
+    not count, so running the same file again runs exactly what is still missing; one that is running
+    right now does count, so it is not started twice."""
+    matches: dict[tuple[Any, ...], list[ExperimentRecord]] = {}
     for record in experiment_store.list_all():
         definition = record.definition
-        for provider in definition.providers:
-            provider_name = provider.name or provider.type
-            for model in definition.models:
-                for benchmark in definition.benchmarks:
-                    key = ("benchmark", provider_name, model, benchmark)
-                    matches.setdefault(key, record)
-                if definition.load_testing:
-                    for mode in definition.load_testing.modes:
-                        for users in definition.load_testing.concurrent_users:
+        done = {(job.provider_name, job.model, job.benchmark) for job in record.jobs if _is_settled(record, job)}
+        for provider_name, model in _servable_pairs(definition):
+            for benchmark in definition.benchmarks:
+                if (provider_name, model, benchmark) in done:
+                    matches.setdefault(("benchmark", provider_name, model, benchmark), []).append(record)
+            if definition.load_testing:
+                for mode in definition.load_testing.modes:
+                    for users in definition.load_testing.concurrent_users:
+                        if (provider_name, model, _load_testing_job_name(mode.name, users)) in done:
                             key = ("load_testing", provider_name, model, mode.name, users)
-                            matches.setdefault(key, record)
+                            matches.setdefault(key, []).append(record)
     return matches
+
+
+def _same_item(definition: ExperimentDefinition, other: ExperimentDefinition, provider_name: str,
+               model: str, **item: Any) -> bool:
+    """Whether ``other`` already ran this exact item with the same configuration."""
+    return _item_signature(definition, provider_name, model, **item) == _item_signature(
+        other, provider_name, model, **item
+    )
 
 
 def create_experiment(definition: ExperimentDefinition, overwrite: bool = False) -> ExperimentRecord:
     existing = _existing_item_signatures() if not overwrite else {}
+    pairs = _servable_pairs(definition)
     skipped: list[dict[str, Any]] = []
-    jobs = [
-        JobRecord(
-            experiment_id="",  # filled in below once we know the experiment id
-            provider_name=provider_name,
-            model=model,
-            benchmark=benchmark,
-        )
-        for provider in definition.providers
-        for provider_name in [provider.name or provider.type]
-        for model in definition.models
-        for benchmark in definition.benchmarks
-        if not (
-            existing.get(("benchmark", provider_name, model, benchmark))
-            and _item_signature(definition, provider_name, model, benchmark=benchmark)
-            == _item_signature(
-                existing[("benchmark", provider_name, model, benchmark)].definition,
-                provider_name,
-                model,
-                benchmark=benchmark,
-            )
-        )
-    ]
-    if definition.load_testing:
-        jobs.extend(
-            JobRecord(
-                experiment_id="",
-                provider_name=provider_name,
-                model=model,
-                benchmark=_load_testing_job_name(mode.name, concurrent_users),
-                kind="load_testing",
-            )
-            for provider in definition.providers
-            for provider_name in [provider.name or provider.type]
-            for model in definition.models
-            for mode in definition.load_testing.modes
-            for concurrent_users in definition.load_testing.concurrent_users
-            if not (
-                existing.get(("load_testing", provider_name, model, mode.name, concurrent_users))
-                and _item_signature(
-                    definition,
-                    provider_name,
-                    model,
-                    concurrent_users=concurrent_users,
-                    load_testing_mode=mode.name,
-                )
-                == _item_signature(
-                    existing[("load_testing", provider_name, model, mode.name, concurrent_users)].definition,
-                    provider_name,
-                    model,
-                    concurrent_users=concurrent_users,
-                    load_testing_mode=mode.name,
-                )
-            )
-        )
+    jobs: list[JobRecord] = []
+    warnings = definition.warnings()
+    for warning in warnings:
+        logger.warning("Experiment '%s': %s", definition.name, warning)
+
+    def holder(key: tuple[Any, ...], **item: Any) -> ExperimentRecord | None:
+        """An experiment that already holds this exact item (same configuration), if any."""
+        return next((old for old in existing.get(key, [])
+                     if _same_item(definition, old.definition, key[1], key[2], **item)), None)
+
+    for provider_name, model in pairs:
+        for benchmark in definition.benchmarks:
+            old = holder(("benchmark", provider_name, model, benchmark), benchmark=benchmark)
+            if old is not None:
+                skipped.append(_skipped_item("benchmark", provider_name, model, old, benchmark=benchmark))
+                continue
+            jobs.append(JobRecord(experiment_id="", provider_name=provider_name, model=model,
+                                  benchmark=benchmark))
+        if not definition.load_testing:
+            continue
+        for mode in definition.load_testing.modes:
+            for users in definition.load_testing.concurrent_users:
+                key = ("load_testing", provider_name, model, mode.name, users)
+                item = {"concurrent_users": users, "load_testing_mode": mode.name}
+                old = holder(key, **item)
+                if old is not None:
+                    skipped.append(_skipped_item("load_testing", provider_name, model, old, **item))
+                    continue
+                jobs.append(JobRecord(
+                    experiment_id="", provider_name=provider_name, model=model,
+                    benchmark=_load_testing_job_name(mode.name, users), kind="load_testing",
+                ))
     record = ExperimentRecord(definition=definition, status=ExperimentStatus.DRAFT, jobs=jobs)
-    for key, old in existing.items():
-        kind, provider_name, model, *item_parts = key
-        item = item_parts[0] if kind == "benchmark" else tuple(item_parts)
-        if (
-            model in definition.models
-            and provider_name in {p.name or p.type for p in definition.providers}
-            and (
-                (kind == "benchmark" and item in definition.benchmarks)
-                or (
-                    kind == "load_testing"
-                    and definition.load_testing
-                    and item[-1] in definition.load_testing.concurrent_users
-                    and item[0] in {mode.name for mode in definition.load_testing.modes}
-                )
-            )
-        ):
-            if _item_signature(
-                definition,
-                provider_name,
-                model,
-                benchmark=item if kind == "benchmark" else None,
-                concurrent_users=item[-1] if kind == "load_testing" else None,
-                load_testing_mode=item[0] if kind == "load_testing" else None,
-            ) == _item_signature(
-                old.definition,
-                provider_name,
-                model,
-                benchmark=item if kind == "benchmark" else None,
-                concurrent_users=item[-1] if kind == "load_testing" else None,
-                load_testing_mode=item[0] if kind == "load_testing" else None,
-            ):
-                skipped.append(
-                    {
-                        "kind": kind,
-                        "provider": provider_name,
-                        "model": model,
-                        "benchmark": item if kind == "benchmark" else None,
-                        "concurrent_users": item[-1] if kind == "load_testing" else None,
-                        "load_testing_mode": item[0] if kind == "load_testing" else None,
-                        "existing_experiment_id": old.id,
-                        "existing_experiment": old.definition.model_dump(mode="json"),
-                    }
-                )
-    record_skipped = skipped
     # Keep the information in the API response without changing the persisted schema.
-    record.__dict__["skipped_items"] = record_skipped
+    record.__dict__["skipped_items"] = skipped
     for job in record.jobs:
         job.experiment_id = record.id
     experiment_store.save(record)
@@ -275,6 +255,21 @@ def create_experiment(definition: ExperimentDefinition, overwrite: bool = False)
         len(skipped),
     )
     return record
+
+
+def _skipped_item(kind: str, provider_name: str, model: str, old: ExperimentRecord, *,
+                  benchmark: str | None = None, concurrent_users: int | None = None,
+                  load_testing_mode: str | None = None) -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "provider": provider_name,
+        "model": model,
+        "benchmark": benchmark,
+        "concurrent_users": concurrent_users,
+        "load_testing_mode": load_testing_mode,
+        "existing_experiment_id": old.id,
+        "existing_experiment": old.definition.model_dump(mode="json"),
+    }
 
 
 def get_experiment(experiment_id: str) -> Optional[ExperimentRecord]:
@@ -336,93 +331,113 @@ def _run_experiment(experiment_id: str) -> None:
     experiment_store.save(record)
 
     definition = record.definition
-    prepared_ollama = _prepare_experiment_models(experiment_id, definition)
+    _fail_providers_with_unusable_options(experiment_id, definition)
+    prepared = _prepare_experiment_models(experiment_id, definition)
     for provider_spec in definition.providers:
         record = experiment_store.get(experiment_id)
         if record is None or record.status == ExperimentStatus.CANCELLED:
+            _cancel_pending_jobs(experiment_id)
             return
-        provider_name = provider_spec.name or provider_spec.type
-        provider_type = provider_spec.type
+        provider_name = provider_spec.instance_name
         if not any(job.provider_name == provider_name and job.status == JobStatus.PENDING for job in record.jobs):
             continue
-        if provider_type in SINGLE_MODEL_PROVIDER_TYPES and not (
-            provider_type == "freetoken" and provider_spec.options.get("manage") is False
-        ):
+        if _serves_one_model_per_process(provider_spec):
             _run_single_model_provider_experiment(
-                experiment_id, record, definition, provider_name, provider_type, provider_spec
+                experiment_id, record, definition, provider_name, provider_spec, prepared
             )
         else:
-            _run_shared_provider_experiment(
-                experiment_id, record, definition, provider_name, provider_type, provider_spec,
-                ollama_prepared=provider_name in prepared_ollama,
-            )
+            _run_shared_provider_experiment(experiment_id, record, definition, provider_name, provider_spec)
 
     _finalize_experiment_status(experiment_id)
 
 
-def _prepare_experiment_models(experiment_id: str, definition: ExperimentDefinition) -> set[str]:
-    """Finish supported local downloads before scheduling benchmark requests."""
-    prepared_ollama = set()
+def option_problems(definition: ExperimentDefinition) -> list[str]:
+    """One sentence per provider whose options cannot be turned into a launch.
+
+    The usual cause is a ``${VAR}`` that is not set (or empty) in the API's environment.
+    """
+    load_testing = definition.load_testing is not None
+    problems = list(environment_problems(load_testing=load_testing))
     for spec in definition.providers:
-        provider_name = spec.name or spec.type
+        problems.extend(f"Provider '{spec.instance_name}': {message}"
+                        for message in _provider_problems(spec, load_testing))
+    return problems
+
+
+def _provider_problems(spec: ProviderSpec, load_testing: bool) -> list[str]:
+    """Why this provider's server cannot be launched for the experiment, one message each.
+
+    Its options are read from the environment, so a variable that was fine when the experiment
+    was created can have changed since. In a load test, the resolved ``extra_args`` may not
+    carry a flag that would put a cache or speculation back in.
+    """
+    try:
+        options = _launch_options(spec)
+    except ValueError as exc:
+        return [str(exc)]
+    if not load_testing:
+        return []
+    return [f"extra_args {message}" for message in forbidden_load_test_flags(options.get("extra_args", []))]
+
+
+def _launch_options(spec: ProviderSpec) -> dict[str, Any]:
+    """The options a provider's server is started with: ``${VAR}`` references read, values converted.
+
+    Done at launch so a key kept in the environment is never written to the stored experiment.
+    """
+    return resolve_options(spec.resolve_template(), spec.options)
+
+
+def _fail_providers_with_unusable_options(experiment_id: str, definition: ExperimentDefinition) -> None:
+    """Fail, before anything is downloaded or started, the jobs of providers whose options cannot be used.
+
+    The checks made when the experiment was created are repeated here, because the environment
+    they read can have changed since: a load test never runs with a cache switched back on.
+    """
+    load_testing = definition.load_testing is not None
+    shared = environment_problems(load_testing=load_testing)
+    for spec in definition.providers:
+        problems = [*shared, *_provider_problems(spec, load_testing)]
+        if not problems:
+            continue
+        record = experiment_store.get(experiment_id)
+        if record is None:
+            return
+        message = "; ".join(problems)
+        logger.error("Provider %s of experiment %s cannot start: %s", spec.instance_name, experiment_id, message)
+        models = list(dict.fromkeys(job.model for job in record.jobs if job.provider_name == spec.instance_name))
+        _fail_jobs_for_models(record, models, message, only_pending=True, provider_name=spec.instance_name)
+
+
+def _prepare_experiment_models(experiment_id: str, definition: ExperimentDefinition) -> _Prepared:
+    """Finish the downloads that happen before a server starts, ahead of any benchmark request.
+
+    A failed download fails only the jobs of that provider and model. Downloads
+    that need the server up (Ollama, ...) happen when the server starts.
+    """
+    prepared: _Prepared = {}
+    for spec in definition.providers:
+        provider_name = spec.instance_name
+        template = spec.resolve_template()
+        if template.kind == "external":
+            continue
         for model in definition.models:
+            identifier = model.identifier_for(spec.key)
             record = experiment_store.get(experiment_id)
             if record is None or record.status == ExperimentStatus.CANCELLED:
-                return prepared_ollama
-            if not any(job.provider_name == provider_name and job.model == model
-                       and job.status == JobStatus.PENDING for job in record.jobs):
+                return prepared
+            if identifier is None or not any(
+                job.provider_name == provider_name and job.model == model.name
+                and job.status == JobStatus.PENDING for job in record.jobs
+            ):
                 continue
             try:
-                prepare_huggingface_model(spec.type, model, spec.options)
+                prepared[(provider_name, model.name)] = prepare_model(template, identifier, _launch_options(spec))
             except Exception as exc:  # noqa: BLE001 - isolate model download failures
-                logger.error("Could not prepare model %s for %s: %s", model, provider_name, exc)
-                _fail_jobs_for_models(record, [model], f"Model download failed: {exc}",
+                logger.error("Could not prepare model %s for %s: %s", model.name, provider_name, exc)
+                _fail_jobs_for_models(record, [model.name], f"Model download failed: {exc}",
                                       only_pending=True, provider_name=provider_name)
-    for spec in definition.providers:
-        if spec.type != "ollama" or not spec.options.get("manage", True):
-            continue
-        if not spec.options.get("models_volume") and host_models_dir() is None:
-            continue  # An ephemeral container cannot preserve a pre-download.
-        record = experiment_store.get(experiment_id)
-        if record is None or record.status == ExperimentStatus.CANCELLED:
-            return prepared_ollama
-        provider_name = spec.name or spec.type
-        pending = [model for model in definition.models if any(
-            job.provider_name == provider_name and job.model == model and job.status == JobStatus.PENDING
-            for job in record.jobs
-        )]
-        if not pending:
-            continue
-        options = dict(spec.options)
-        requested = list(dict.fromkeys([*options.get("pull_models", []), *pending]))
-        options["pull_models"] = []
-        provider = None
-        try:
-            provider = create_provider(_build_provider_config(definition, provider_name, spec.type, options, spec))
-            _start_provider(provider)
-            for model in requested:
-                record = experiment_store.get(experiment_id)
-                if record is None or record.status == ExperimentStatus.CANCELLED:
-                    return prepared_ollama
-                provider.config.options["pull_models"] = [model]
-                try:
-                    provider.pull_configured_models()
-                except Exception as exc:  # noqa: BLE001 - isolate model download failures
-                    logger.error("Could not prepare Ollama model %s: %s", model, exc)
-                    _fail_jobs_for_models(record, [model], f"Model download failed: {exc}",
-                                          only_pending=True, provider_name=provider_name)
-            prepared_ollama.add(provider_name)
-        except Exception as exc:  # noqa: BLE001 - isolate provider startup failures
-            logger.error("Could not prepare Ollama provider %s: %s", provider_name, exc)
-            _fail_jobs_for_models(record, pending, f"Model preparation failed: {exc}",
-                                  only_pending=True, provider_name=provider_name)
-        finally:
-            if provider is not None:
-                try:
-                    provider.stop()
-                except Exception:  # noqa: BLE001 - preserve preparation failures
-                    logger.exception("Error stopping Ollama after preparation")
-    return prepared_ollama
+    return prepared
 
 
 def _run_shared_provider_experiment(
@@ -430,49 +445,74 @@ def _run_shared_provider_experiment(
     record: ExperimentRecord,
     definition: ExperimentDefinition,
     provider_name: str,
-    provider_type: str,
-    provider_spec,
-    ollama_prepared: bool = False,
+    provider_spec: ProviderSpec,
 ) -> None:
-    """One provider instance, started once, serving every model in the experiment."""
-    options = dict(provider_spec.options)
-    if provider_type == "ollama" and options.get("manage", True):
-        pending = [job.model for job in record.jobs
-                   if job.provider_name == provider_name and job.status == JobStatus.PENDING]
-        options["pull_models"] = ([] if ollama_prepared else
-                                  list(dict.fromkeys([*options.get("pull_models", []), *pending])))
-    if provider_type == "freetoken" and definition.models:
-        options.setdefault("model", definition.models[0])
-    provider_config = _build_provider_config(definition, provider_name, provider_type, options, provider_spec)
+    """One server, started once, serving every model of the experiment."""
+    pending_models = list(dict.fromkeys(
+        job.model for job in record.jobs
+        if job.provider_name == provider_name and job.status == JobStatus.PENDING
+    ))
+    provider_config = _build_provider_config(provider_name, _launch_options(provider_spec), provider_spec)
 
     try:
         provider = create_provider(provider_config)
         _start_provider(provider)
     except Exception as exc:  # noqa: BLE001 - intentionally broad: any provider failure
-        # (ProviderError, a Docker SDK error, an httpx timeout, a bad config
-        # KeyError, ...) must be isolated to this provider's jobs rather than
-        # propagate and abort the whole experiment.
+        # (ProviderError, an httpx timeout, a bad config KeyError, ...) must
+        # be isolated to this provider's jobs rather than propagate and abort
+        # the whole experiment.
         logger.error("Provider failed to start for experiment %s: %s", experiment_id, exc)
-        _fail_jobs_for_models(record, definition.models, str(exc), provider_name=provider_name)
+        _fail_jobs_for_models(record, pending_models, str(exc), provider_name=provider_name)
         return
 
-    scheduler = _new_scheduler(experiment_id, definition)
-    jobs_for_provider = [
-        j for j in record.jobs if j.status == JobStatus.PENDING and j.provider_name == provider_name
-    ]
-    scheduled = [
-        ScheduledJob(
-            record=job,
-            run=_make_job_runner(provider, job, definition),
-            provider_key=provider_name,
-            supports_concurrency=provider_config.supports_concurrency,
-        )
-        for job in jobs_for_provider
-    ]
     try:
+        # The cancel may have arrived while the server was starting or the
+        # models were downloading: nothing may run on it, and it goes down below.
+        record = _ensure_models(experiment_id, provider, provider_spec, definition, pending_models)
+        if record is None or _is_cancelled(experiment_id):
+            _cancel_pending_jobs(experiment_id, provider_name)
+            return
+        scheduler = _new_scheduler(experiment_id, definition)
+        scheduled = [
+            ScheduledJob(
+                record=job,
+                run=_make_job_runner(provider, job, definition,
+                                     _identifier(definition, provider_spec, job.model)),
+                provider_key=provider_name,
+                supports_concurrency=provider_config.supports_concurrency,
+            )
+            for job in record.jobs
+            if job.status == JobStatus.PENDING and job.provider_name == provider_name
+        ]
         scheduler.run_all(scheduled)
     finally:
-        _stop_provider_if_needed(provider, provider_config)
+        _stop_provider(provider, provider_config)
+
+
+def _ensure_models(
+    experiment_id: str,
+    provider: Provider,
+    provider_spec: ProviderSpec,
+    definition: ExperimentDefinition,
+    model_names: list[str],
+) -> Optional[ExperimentRecord]:
+    """Make every model available on a running shared server.
+
+    Returns the refreshed record, or None when the experiment was cancelled.
+    A model that cannot be downloaded fails its own jobs and nothing else.
+    """
+    provider_name = provider_spec.instance_name
+    for model_name in model_names:
+        record = experiment_store.get(experiment_id)
+        if record is None or record.status == ExperimentStatus.CANCELLED:
+            return None
+        try:
+            provider.ensure_model(_identifier(definition, provider_spec, model_name))
+        except Exception as exc:  # noqa: BLE001 - isolate model download failures
+            logger.error("Could not prepare model %s for %s: %s", model_name, provider_name, exc)
+            _fail_jobs_for_models(record, [model_name], f"Model download failed: {exc}",
+                                  only_pending=True, provider_name=provider_name)
+    return experiment_store.get(experiment_id)
 
 
 def _run_single_model_provider_experiment(
@@ -480,63 +520,69 @@ def _run_single_model_provider_experiment(
     record: ExperimentRecord,
     definition: ExperimentDefinition,
     provider_name: str,
-    provider_type: str,
-    provider_spec,
+    provider_spec: ProviderSpec,
+    prepared: _Prepared,
 ) -> None:
     """
-    Providers that can only serve one model per instance are cycled: start,
-    run all benchmarks for that model, stop, move to the next model. A
-    failure launching or running against one model's provider instance is
-    isolated to that model's jobs and does NOT stop the experiment.
+    Servers that serve one model per process are cycled: start, run all
+    benchmarks for that model, stop, move to the next model. A failure
+    launching or running against one model's server is isolated to that
+    model's jobs and does NOT stop the experiment.
     """
-    model_option_key = _MODEL_OPTION_KEY[provider_type]
-
     for model in definition.models:
         record = experiment_store.get(experiment_id)  # refresh in case of concurrent cancel
         if record is None or record.status == ExperimentStatus.CANCELLED:
             logger.info("Experiment %s cancelled; stopping model loop", experiment_id)
+            _cancel_pending_jobs(experiment_id, provider_name)
             return
 
         model_jobs = [
             j for j in record.jobs
-            if j.model == model and j.provider_name == provider_name and j.status == JobStatus.PENDING
+            if j.model == model.name and j.provider_name == provider_name and j.status == JobStatus.PENDING
         ]
         if not model_jobs:
             continue
 
-        options = dict(provider_spec.options)
-        options[model_option_key] = model
-        provider_config = _build_provider_config(
-            definition, provider_name, provider_type, options, provider_spec
-        )
+        identifier = _identifier(definition, provider_spec, model.name)
+        options = {**_launch_options(provider_spec), "model": identifier}
+        provider_config = _build_provider_config(provider_name, options, provider_spec)
 
         try:
             provider = create_provider(provider_config)
+            ready = prepared.get((provider_name, model.name))
+            if ready is not None:
+                provider.use_prepared(ready)
             _start_provider(provider)
         except Exception as exc:  # noqa: BLE001 - intentionally broad: any provider failure
-            # (ProviderError, a Docker SDK error, an httpx timeout, a bad config
-            # KeyError, an OOM signal surfaced as a generic RuntimeError, ...)
-            # must be isolated to THIS model's jobs only. Narrowing this catch
-            # to specific exception types would let an unanticipated failure
-            # mode escape to the top-level safety net, which fails every
-            # remaining job in the experiment -- exactly what per-model
-            # isolation exists to prevent.
+            # (ProviderError, an httpx timeout, a bad config KeyError, an OOM
+            # signal surfaced as a generic RuntimeError, ...) must be isolated
+            # to THIS model's jobs only. Narrowing this catch to specific
+            # exception types would let an unanticipated failure mode escape
+            # to the top-level safety net, which fails every remaining job in
+            # the experiment -- exactly what per-model isolation exists to
+            # prevent.
             logger.error(
                 "Provider failed to start for model '%s' in experiment %s: %s. "
                 "Skipping this model and continuing with the rest.",
-                model,
+                model.name,
                 experiment_id,
                 exc,
             )
-            _fail_jobs_for_models(record, [model], str(exc), provider_name=provider_name)
+            _fail_jobs_for_models(record, [model.name], str(exc), provider_name=provider_name)
             continue  # <-- the key behavior: move on to the next model
+
+        if _is_cancelled(experiment_id):
+            # Cancelled while this server was starting: do not benchmark it.
+            _stop_provider(provider, provider_config)
+            _cancel_pending_jobs(experiment_id, provider_name)
+            return
 
         scheduler = _new_scheduler(experiment_id, definition)
         scheduled = [
             ScheduledJob(
                 record=job,
-                run=_make_job_runner(provider, job, definition),
-                provider_key=f"{provider_name}:{model}",
+                run=_make_job_runner(provider, job, definition, identifier),
+                provider_key=f"{provider_name}:{model.name}",
                 supports_concurrency=provider_config.supports_concurrency,
             )
             for job in model_jobs
@@ -550,23 +596,25 @@ def _run_single_model_provider_experiment(
             logger.exception(
                 "Unexpected error while benchmarking model '%s' in experiment %s; "
                 "continuing with remaining models.",
-                model,
+                model.name,
                 experiment_id,
             )
-            _fail_jobs_for_models(record, [model], str(exc), only_pending=True, provider_name=provider_name)
+            _fail_jobs_for_models(record, [model.name], str(exc), only_pending=True, provider_name=provider_name)
         finally:
-            _stop_provider_if_needed(provider, provider_config)
+            _stop_provider(provider, provider_config)  # one server per model: stopped before the next
 
 
-def _build_provider_config(
-    definition: ExperimentDefinition, provider_name: str, provider_type: str, options: dict, provider_spec
-) -> ProviderConfig:
+def _build_provider_config(provider_name: str, options: dict, provider_spec: ProviderSpec) -> ProviderConfig:
     return ProviderConfig(
         name=provider_name,
-        type=provider_type,
+        type=provider_spec.key,
         options=options,
-        keep_alive=provider_spec.keep_alive,
+        template=provider_spec.resolve_template(),
         supports_concurrency=provider_spec.supports_concurrency,
+        # What a result may show: the options as written (references unresolved), plus the
+        # model this server was started for, which only the resolved options carry.
+        recorded_options={**provider_spec.options, **({"model": options["model"]} if "model" in options else {})},
+        secret_values=referenced_values(provider_spec.options),
     )
 
 
@@ -583,9 +631,8 @@ def _new_scheduler(experiment_id: str, definition: ExperimentDefinition) -> Sche
     return scheduler
 
 
-def _stop_provider_if_needed(provider: Provider, provider_config: ProviderConfig) -> None:
-    if provider_config.keep_alive:
-        return
+def _stop_provider(provider: Provider, provider_config: ProviderConfig) -> None:
+    """Stop a server for good; a failure to stop it is logged, never raised over the results."""
     try:
         provider.stop()
     except Exception:  # noqa: BLE001
@@ -599,10 +646,6 @@ def _start_provider(provider: Provider) -> None:
         logger.info("Provider '%s' started; waiting for readiness", provider.config.name)
         provider.wait_until_ready()
         logger.info("Provider '%s' is ready", provider.config.name)
-        pull_configured_models = getattr(provider, "pull_configured_models", None)
-        if callable(pull_configured_models):
-            logger.info("Ensuring configured provider models are available")
-            pull_configured_models()
     except Exception:
         try:
             provider.stop()
@@ -611,11 +654,16 @@ def _start_provider(provider: Provider) -> None:
         raise
 
 
-def _make_job_runner(provider: Provider, job: JobRecord, definition: ExperimentDefinition):
+def _make_job_runner(provider: Provider, job: JobRecord, definition: ExperimentDefinition, identifier: str):
+    """Run one job against a ready server.
+
+    Results keep the catalogue name (``job.model``); requests carry the name
+    the server answers to for ``identifier``.
+    """
+
     def _runner() -> None:
-        warmup = getattr(provider, "warmup_model", None)
-        if callable(warmup):
-            warmup(job.model)
+        served_model = provider.served_model_name(identifier)
+        provider.warmup_model(served_model)
         if job.kind == "load_testing":
             if definition.load_testing is None:  # Defensive: persisted malformed job.
                 raise RuntimeError("LoadTesting job is missing its configuration")
@@ -635,6 +683,7 @@ def _make_job_runner(provider: Provider, job: JobRecord, definition: ExperimentD
             result = run_load_testing_test(
                 provider=provider,
                 model=job.model,
+                served_model=served_model,
                 config=definition.load_testing,
                 concurrent_users=concurrent_users,
                 mode=mode,
@@ -650,6 +699,7 @@ def _make_job_runner(provider: Provider, job: JobRecord, definition: ExperimentD
         result = run_benchmark(
             provider=provider,
             model=job.model,
+            served_model=served_model,
             benchmark=job.benchmark,
             experiment_id=job.experiment_id,
             job_id=job.id,
@@ -714,6 +764,30 @@ def _on_job_status_change(experiment_id: str, job_id: str, status: JobStatus, er
         break
     record.updated_at = datetime.utcnow()
     experiment_store.save(record)
+
+
+def _is_cancelled(experiment_id: str) -> bool:
+    record = experiment_store.get(experiment_id)
+    return record is None or record.status == ExperimentStatus.CANCELLED
+
+
+def _cancel_pending_jobs(experiment_id: str, provider_name: str | None = None) -> None:
+    """Mark the jobs that never started as CANCELLED (all providers when none is named)."""
+    record = experiment_store.get(experiment_id)
+    if record is None:
+        return
+    changed = False
+    for job in record.jobs:
+        if job.status != JobStatus.PENDING:
+            continue
+        if provider_name is not None and job.provider_name != provider_name:
+            continue
+        job.status = JobStatus.CANCELLED
+        job.finished_at = datetime.utcnow()
+        changed = True
+    if changed:
+        record.updated_at = datetime.utcnow()
+        experiment_store.save(record)
 
 
 def _fail_jobs_for_models(

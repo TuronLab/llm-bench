@@ -1,0 +1,24 @@
+# llama-server in a container. Docker on a Mac has no GPU access, so this runs
+# on the CPU there. For NVIDIA set gpus: all and gpu_layers.
+name: llamacpp-docker
+description: llama.cpp OpenAI-compatible server in a Docker container.
+command: >-
+  docker run --rm --name {container_name} -p 127.0.0.1:{port}:8080 --gpus {gpus}
+  {memory_flags} {model_mount}
+  {image}
+  --model {container_model} --alias {model}
+  --host 0.0.0.0 --port 8080
+  --n-gpu-layers {gpu_layers}
+  --threads {threads}
+  {serving_flags}
+serving: llamacpp
+memory_limit: docker        # MAX_MEMORY becomes docker --memory (a hard cap, no swap)
+download: gguf
+requires: [docker]
+install_hint: "Install Docker (https://docs.docker.com/get-docker/) and start it"
+options:
+  image: ghcr.io/ggml-org/llama.cpp:server
+  gpus: null         # --gpus value, e.g. all; null runs without GPUs
+  gpu_layers: 0
+  threads: null
+  context_length: 4096

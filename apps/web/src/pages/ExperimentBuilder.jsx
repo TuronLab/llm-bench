@@ -131,7 +131,7 @@ export default function ExperimentBuilder() {
       ].filter(Boolean);
       const definition = {
         name,
-        providers: [{ type: providerType, options: providerOptions }],
+        providers: [{ launcher_template: providerType, options: providerOptions }],
         models,
         benchmarks: selectedBenchmarks,
         execution: { mode, workers: mode === "parallel" ? Number(workers) : 1 },

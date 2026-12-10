@@ -1,36 +1,38 @@
-# Example: a parallel, multi-model vLLM experiment across several standard
-# academic benchmarks. Since vLLM serves one model per instance, the
-# framework automatically cycles the container across `models`; within each
-# model's benchmarks, up to `workers` run concurrently against that
-# instance is NOT what happens here because vLLM does not declare
-# supports_concurrency -- benchmarks for a given model still serialize
-# safely against its single running instance while still executing overall
-# faster than a fully sequential experiment thanks to job-level parallel
-# scheduling across models that ARE ready to run.
-name: multi-benchmark-vllm
-description: "Full suite benchmarking of a 7B model on standard academic tasks."
+# One model, several servers: the same logical model is served by vLLM and by
+# llama.cpp, each told its own identifier (a Hugging Face id for vLLM, a GGUF
+# reference for llama.cpp), and the results line up under the name `mistral-7b`.
+#
+# Both servers serve one model per process, so the framework starts and stops
+# one per model. A launcher with no entry for a model skips it (with a warning),
+# so a model can be listed here even when only some servers can run it.
+name: mistral-vllm-vs-llamacpp
+description: "Standard academic benchmarks on a 7B model, served by two runtimes."
 
 providers:
-  - type: vllm
+  - launcher_template: vllm
     options:
       tensor_parallel_size: 1
       gpu_memory_utilization: 0.9
       dtype: auto
+  - launcher_template: llamacpp
+    options:
+      gpu_layers: 999
 
 models:
-  - mistralai/Mistral-7B-Instruct-v0.3
+  - name: mistral-7b
+    serve:
+      vllm: mistralai/Mistral-7B-Instruct-v0.3
+      llamacpp: bartowski/Mistral-7B-Instruct-v0.3-GGUF:Q4_K_M
 
 benchmarks:
-  - mmlu
   - gsm8k
-  - truthfulqa_mc2
-  - arc_challenge
-  - hellaswag
-  - winogrande
+  - truthfulqa_gen
+  - ifeval
 
 execution:
-    mode: parallel
-    workers: 2
+    mode: sequential
+    workers: 1
 
 extra_harness_args:
-    num_fewshot: 5
+    limit: 100
+    apply_chat_template: true

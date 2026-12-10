@@ -1,10 +1,9 @@
 name: smoke-transformers
-description: "Minimal Transformers provider smoke test."
+description: "Minimal Transformers (in-process) smoke test."
 
 providers:
-  - type: huggingface
+  - launcher_template: huggingface
     options:
-      model: sshleifer/tiny-gpt2
       device: cpu
       dtype: float32
 

@@ -1,12 +1,9 @@
 name: smoke-vllm
-description: "Minimal vLLM provider smoke test."
+description: "Minimal vLLM smoke test on CPU (use vllm-docker to run it in a container)."
 
 providers:
-  - type: vllm
+  - launcher_template: vllm
     options:
-      model: Qwen/Qwen2.5-0.5B-Instruct
-      port: 8001
-      gpus: false
       target_device: cpu
       dtype: float32
       gpu_memory_utilization: 0.5

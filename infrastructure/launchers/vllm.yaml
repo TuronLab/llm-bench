@@ -1,0 +1,30 @@
+# vLLM run directly on this machine (in practice Linux with an NVIDIA GPU).
+# Docker variant: vllm-docker.
+name: vllm
+description: vLLM OpenAI-compatible server, one model per process.
+command: >-
+  vllm serve {model} --served-model-name {model}
+  --host {host} --port {port}
+  --tensor-parallel-size {tensor_parallel_size}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --dtype {dtype}
+  --revision {revision}
+  {serving_flags}
+env:
+  HF_HOME: "{hf_cache}"
+  HF_HUB_CACHE: "{hf_cache}/hub"
+  VLLM_TARGET_DEVICE: "{target_device}"   # e.g. cpu; left unset when null
+  HUGGING_FACE_HUB_TOKEN: "{hf_token}"
+serving: vllm
+memory_limit: vllm          # MAX_MEMORY becomes --gpu-memory-utilization, a fraction of the GPU memory
+download: huggingface
+requires: [vllm]
+install_hint: "pip install vllm (Linux with an NVIDIA GPU)"
+version_command: vllm --version
+options:
+  tensor_parallel_size: 1
+  gpu_memory_utilization: 0.9
+  dtype: auto
+  revision: null
+  target_device: null
+  hf_token: null

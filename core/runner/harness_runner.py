@@ -61,10 +61,13 @@ def _resources() -> dict:
         if not gpu:
             gpu = _command_value(["lspci"])
             gpu = ", ".join(line.strip() for line in (gpu or "").splitlines() if re.search(r"VGA|3D|Display", line, re.I)) or None
-    return {"cpu": platform.processor() or platform.machine(), "cpu_count": os.cpu_count(), "ram_gb": memory, "gpu": gpu}
+    cpu = _command_value(["sysctl", "-n", "machdep.cpu.brand_string"]) if system == "Darwin" else None
+    return {"cpu": cpu or platform.processor() or platform.machine(), "cpu_count": os.cpu_count(),
+            "ram_gb": memory, "gpu": gpu}
 
 
-_NON_METRIC_PROVIDER_OPTIONS = {"host", "port", "endpoint", "api_key", "hf_token", "model", "model_path", "manage", "pull_models", "models_volume", "host_models_dir"}
+_NON_METRIC_PROVIDER_OPTIONS = {"host", "port", "endpoint", "api_key", "hf_token", "model", "model_path",
+                                "download_timeout_seconds"}
 
 
 def metric_provider_options(options: dict) -> dict:
@@ -156,10 +159,14 @@ def run_benchmark(
     job_id: str,
     extra_args: Optional[dict] = None,
     on_log_line: Optional[Callable[[str], None]] = None,
+    served_model: Optional[str] = None,
 ) -> BenchmarkResult:
     """
     Execute a single (model, benchmark) evaluation against `provider`,
     which must already be started and ready.
+
+    `model` is the name the result is stored under; `served_model` is the id the
+    server is asked for, when it calls the model something else.
 
     Streams subprocess output line-by-line to `on_log_line` (used for live
     monitoring) and to a persistent log file under `logs/`.
@@ -167,7 +174,8 @@ def run_benchmark(
     output_dir = Path("/tmp/benchlab-harness") / experiment_id / job_id
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    cmd = build_command(provider, model, benchmark, output_dir, extra_args)
+    request_model = served_model or model
+    cmd = build_command(provider, request_model, benchmark, output_dir, extra_args)
     logger.info("Running lm-evaluation-harness: %s", " ".join(cmd))
 
     log_path = LOGS_DIR / experiment_id / f"{job_id}.log"
@@ -176,7 +184,7 @@ def run_benchmark(
     start = time.monotonic()
     env = os.environ.copy()
     if provider.config.type == "huggingface":
-        from infrastructure.providers.model_cache import huggingface_cache_dir
+        from infrastructure.providers.model_downloads import huggingface_cache_dir
 
         env["HF_HUB_CACHE"] = str(huggingface_cache_dir() / "hub")
     if provider.api_key():
@@ -215,11 +223,11 @@ def run_benchmark(
         git_commit=_git_commit(),
         execution_config={
             "provider_type": provider.config.type,
-            "model_args": provider.harness_model_args(model),
+            "model_args": provider.harness_model_args(request_model),
             **(extra_args or {}),
         },
         metadata={"common": {k: v for k, v in (extra_args or {}).items() if k in {"temperature", "top_p", "top_k", "p", "k"}},
-                  "extra_conf": {"provider_options": metric_provider_options(provider.config.options),
+                  "extra_conf": {"provider_options": metric_provider_options(provider.config.recorded),
                                  **({"runtime_version": provider.runtime_version}
                                     if getattr(provider, "runtime_version", None) else {}),
                                  **{k: v for k, v in (extra_args or {}).items() if k not in {"temperature", "top_p", "top_k", "p", "k"}}},

@@ -1,0 +1,34 @@
+# oMLX (https://github.com/jundot/omlx): MLX inference server for Apple Silicon.
+# One server serves every model of the experiment from <models dir>/omlx, where
+# the framework places each MLX model it downloads (the served id is the
+# directory name, i.e. the repository's basename).
+#
+# Checked against omlx 0.8.5:
+#  * oMLX SAVES every CLI flag into settings.json under its --base-path
+#    (default ~/.omlx), including the port and the model directory. The
+#    isolated --base-path keeps a benchmark run from rewriting the settings of
+#    your own oMLX, and its cache from carrying prompts over between runs.
+#  * --no-hf-cache stops it from also serving whatever is in the Hugging Face
+#    cache, so the only models listed are the ones the experiment placed.
+#  * --headless skips the web UI.
+#  * The prefix cache (paged SSD cache) is ON by default; the serving flags add
+#    --no-cache unless ENABLE_PREFIX_CACHE=true, so load tests do not skip
+#    prefill. oMLX documents no flag for the context window (its default
+#    max_context_window of 32768 lives in settings.json) and the results record
+#    it as "not configurable".
+name: omlx
+description: oMLX server shared by every model of the experiment.
+command: >-
+  omlx serve --model-dir {models_dir}/omlx --base-path {models_dir}/omlx-data
+  --host {host} --port {port}
+  --headless --no-hf-cache
+  {serving_flags} {memory_flags}
+multi_model: true
+serving: omlx
+memory_limit: omlx          # MAX_MEMORY becomes --memory-guard-gb, oMLX's own memory ceiling
+download: omlx
+requires: [omlx]
+install_hint: "brew tap jundot/omlx https://github.com/jundot/omlx && brew install jundot/omlx/omlx"
+version_command: omlx --version
+options:
+  hf_token: null

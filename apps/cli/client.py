@@ -45,7 +45,7 @@ class ApiClient:
     def _raise_connection_error(self, exc: httpx.RequestError) -> None:
         error_console.print(
             f"Cannot reach the API at {self.base_url}. "
-            "Start it with `docker compose up -d backend` or set BENCHLAB_API_URL."
+            "Start it with `uv run --group api uvicorn apps.api.app.main:app` or set BENCHLAB_API_URL."
         )
         raise typer_exit() from exc
 

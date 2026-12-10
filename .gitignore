@@ -32,3 +32,6 @@ logs/*
 .DS_Store
 .idea/
 .vscode/
+
+# Coverage data
+.coverage

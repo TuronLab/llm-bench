@@ -1,16 +1,15 @@
 """
 Provider abstraction layer.
 
-Every inference provider (vLLM, Ollama, llama.cpp, OpenAI-compatible APIs, ...)
-implements the `Provider` interface defined here. The benchmark engine and the
-scheduler only ever talk to this interface, never to a concrete implementation,
-which keeps the framework provider-agnostic and trivially extensible.
+Every inference provider implements the `Provider` interface defined here. The
+benchmark engine and the scheduler only ever talk to this interface, never to a
+concrete implementation, which keeps the framework provider-agnostic.
 
-To add a new provider:
-    1. Subclass `Provider`.
-    2. Implement `start`, `stop`, `wait_until_ready`, `list_models`, `endpoint`.
-    3. Register it in `infrastructure/providers/registry.py`.
-No other part of the codebase needs to change.
+Servers that this framework starts (vLLM, llama.cpp, Ollama, oMLX, Magnitude,
+...) all share one implementation, `LauncherProvider`, configured by a launcher
+template; adding one means adding a YAML file to `infrastructure/launchers/`,
+not code. Other kinds of provider subclass `Provider` and register in
+`infrastructure/providers/registry.py`.
 """
 
 from __future__ import annotations
@@ -21,12 +20,23 @@ import enum
 import time
 from typing import Any, NamedTuple, Optional
 
+from infrastructure.memory_limit import MemoryLimit, memory_limit_from_env, parse_memory_limit
+from infrastructure.providers.launcher_templates import LauncherTemplate
 from infrastructure.serving import (
     max_concurrent_users_from_env,
     max_context_length_from_env,
     prefix_cache_from_env,
     serving_metadata,
 )
+
+
+def join_model_args(args: dict[str, Any]) -> str:
+    """lm_eval's ``--model_args`` string. A comma inside a value would start another ``key=value``
+    (``model: m,trust_remote_code=True``), so it is refused."""
+    for key, value in args.items():
+        if "," in str(value):
+            raise ProviderError(f"The {key} '{value}' contains a comma, which cannot be passed to lm_eval")
+    return ",".join(f"{key}={value}" for key, value in args.items())
 
 
 class ProviderStatus(str, enum.Enum):
@@ -49,6 +59,7 @@ class ServingSettings(NamedTuple):
     users: Optional[int]
     prefix_cache: bool
     context_length: Optional[int]
+    memory: Optional[MemoryLimit] = None
 
 
 @dataclasses.dataclass
@@ -66,22 +77,32 @@ class ProviderConfig:
     """
     Generic configuration bag for a provider instance.
 
-    Concrete providers read whichever keys they need out of `options`. The
-    schema for each provider's `options` is documented in
-    `infrastructure/configs/providers/<provider>.yaml` and enforced by each provider's
-    `validate_config` implementation.
+    Concrete providers read whichever keys they need out of `options`. For
+    launchers the available options and their defaults are the `options` of
+    the template in `infrastructure/launchers/<name>.yaml`.
     """
 
     name: str
+    # The launcher template name (or the name of a custom command): the value
+    # stored in the results' provider column.
     type: str
     options: dict[str, Any] = dataclasses.field(default_factory=dict)
-    # If True, the provider container is left running after use instead of
-    # being torn down automatically. Useful for local, already-running
-    # servers (e.g. an Ollama instance the user manages themselves).
-    keep_alive: bool = False
+    # The resolved launcher template. When omitted, the built-in template
+    # called `type` is used.
+    template: Optional[LauncherTemplate] = None
     # Whether this provider instance can safely serve more than one
     # concurrent benchmark job. Most local single-GPU deployments cannot.
     supports_concurrency: bool = False
+    # The options as the experiment wrote them, with ``${VAR}`` references still
+    # unresolved: this is what results record. ``options`` holds the resolved values.
+    recorded_options: Optional[dict[str, Any]] = None
+    # Text read from the environment: never logged or stored.
+    secret_values: tuple[str, ...] = ()
+
+    @property
+    def recorded(self) -> dict[str, Any]:
+        """The options to write into a result, free of anything read from the environment."""
+        return self.options if self.recorded_options is None else self.recorded_options
 
 
 class Provider(abc.ABC):
@@ -104,27 +125,32 @@ class Provider(abc.ABC):
         self.serving_info: Optional[dict[str, Any]] = None
 
     def _serving_settings(self, runtime: str, option_users: Optional[int] = None,
-                          option_context: Optional[int] = None) -> ServingSettings:
+                          option_context: Optional[int] = None,
+                          option_memory: Optional[str] = None, record: bool = True) -> ServingSettings:
         """Resolve the serving environment variables for ``runtime``.
 
-        ``MAX_CONCURRENT_USERS``, ``ENABLE_PREFIX_CACHE`` and
-        ``MAX_CONTEXT_LENGTH`` win when set; ``option_users`` and
-        ``option_context`` are the provider's own options, used only when the
+        ``MAX_CONCURRENT_USERS``, ``ENABLE_PREFIX_CACHE``, ``MAX_CONTEXT_LENGTH``
+        and ``MAX_MEMORY`` win when set; ``option_users``, ``option_context`` and
+        ``option_memory`` are the provider's own options, used only when the
         matching variable is unset. The result is also stored in
-        ``serving_info`` for the results table.
+        ``serving_info`` for the results table, unless ``record`` is false (a caller that only
+        needs the values must not overwrite what the launch already recorded).
         """
         try:
             env_users = max_concurrent_users_from_env()
             env_context = max_context_length_from_env()
+            env_memory = memory_limit_from_env()
             prefix_cache = prefix_cache_from_env()
+            memory = env_memory or parse_memory_limit(option_memory)
         except ValueError as exc:
             self.status = ProviderStatus.ERROR
             self._last_error = str(exc)
             raise ProviderError(str(exc)) from exc
         users = env_users if env_users is not None else option_users
         context = env_context if env_context is not None else option_context
-        self.serving_info = serving_metadata(runtime, users, prefix_cache, context)
-        return ServingSettings(users, prefix_cache, context)
+        if record:
+            self.serving_info = serving_metadata(runtime, users, prefix_cache, context)
+        return ServingSettings(users, prefix_cache, context, memory)
 
     # -- lifecycle -----------------------------------------------------
 
@@ -176,21 +202,29 @@ class Provider(abc.ABC):
         return self.config.options.get("api_key")
 
     def memory_sample(self) -> dict | None:
-        """Memory attributed to the managed model processes, when available."""
-        runtime = getattr(self, "_runtime", None) or getattr(self, "_docker", None)
-        name = getattr(self, "_container_name", None)
-        if runtime is not None and name:
-            result = runtime.memory_sample(name)
-            memory_type = str(self.config.options.get("memory_type", "")).lower()
-            if result and memory_type in {"unified", "separate"}:
-                result["type"] = memory_type.title()
-            return result
-        process = getattr(self, "_process", None)
-        if process is not None and process.poll() is None:
-            from infrastructure.providers.native_memory import process_tree_memory
+        """Memory attributed to the server this provider started, when available.
 
-            return process_tree_memory(process.pid)
+        Providers that do not start a process (remote APIs, in-process
+        evaluation) have nothing to attribute and return ``None``.
+        """
         return None
+
+    # -- hooks the experiment service calls on every provider ------------------
+    # Providers that start a server override these; the defaults suit providers
+    # that serve exactly the model identifier they are given.
+
+    def use_prepared(self, prepared: Any) -> None:
+        """Receive the result of the download done before the server starts."""
+
+    def ensure_model(self, identifier: str) -> None:
+        """Make ``identifier`` available on the running server (download it, if needed)."""
+
+    def served_model_name(self, identifier: str) -> str:
+        """The model name to send in requests for the model ``identifier`` names."""
+        return identifier
+
+    def warmup_model(self, model: str) -> None:
+        """Load ``model`` so that loading is never part of a measurement."""
 
     def vision_compatibility(self, model: str) -> tuple[bool, str]:
         """Discover whether ``model`` accepts OpenAI-style image content.
@@ -255,9 +289,9 @@ class Provider(abc.ABC):
             "max_retries": 3,
             "tokenized_requests": False,
         }
-        if self.api_key():
-            args["api_key"] = self.api_key()
-        return ",".join(f"{k}={v}" for k, v in args.items())
+        # The key is deliberately not here: lm_eval takes it from OPENAI_API_KEY (the runner
+        # sets it), while anything in --model_args is copied into the result and the log.
+        return join_model_args(args)
 
     @property
     def last_error(self) -> Optional[str]:

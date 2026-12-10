@@ -1,62 +1,18 @@
-
-# Docker Compose orchestration for the LLM Benchmarking Framework.
+# Docker Compose for the web dashboard only.
 #
-# Services:
-#   backend  - `apps/api`: REST API + orchestration engine (also runs lm-evaluation-harness
-#              and manages provider containers via the Docker socket).
-#   frontend - `apps/web`: dashboard, experiment builder, and live monitoring UI.
-#   cli      - `apps/cli`: one-shot `bench` client (`docker compose run --rm cli ...`).
+# The orchestrator (API + CLI + lm-evaluation-harness) and every server under
+# test run directly on this machine, so there is nothing else to containerise:
 #
-# Provider containers (vLLM, Ollama, llama.cpp) are launched and destroyed
-# automatically by the API service at runtime -- they are NOT declared as
-# long-running services here, in line with "launch on demand, tear down
-# after use" from the project requirements. They still run on the same
-# Docker daemon/network so the API service can reach them.
+#   uv sync --group api
+#   uv run --group api uvicorn apps.api.app.main:app     # API on :8000
+#   uv run llm-bench experiment run experiments/examples/quickstart.yaml
 #
-# Experiments, results, logs, and model caches are bind-mounted from the host.
+# This file serves the dashboard (`apps/web`) on http://localhost:3000 and
+# forwards /api to the API running on the host. For development without
+# Docker, `npm run dev` in apps/web does the same on :5173.
 name: llm-bench
 
 services:
-  backend:
-    build:
-      context: .
-      dockerfile: infrastructure/docker/backend.Dockerfile
-    image: benchlab-backend:latest
-    container_name: benchlab-backend
-    ports:
-      - "8000:8000"
-    environment:
-      BENCHLAB_ROOT: /app
-      BENCHLAB_EXPERIMENTS_DIR: /app/experiments
-      BENCHLAB_RESULTS_DIR: /app/results
-      BENCHLAB_LOGS_DIR: /app/logs
-      BENCHLAB_PERSISTENCE: ${BENCHLAB_PERSISTENCE:-sqlite}
-      BENCHLAB_SQLITE_PATH: ${BENCHLAB_SQLITE_PATH:-/app/results/benchlab.db}
-      BENCHLAB_CORS_ORIGINS: "*"
-      BENCHLAB_LOG_LEVEL: INFO
-      BENCHLAB_MLX_AGENT_TOKEN: ${BENCHLAB_MLX_AGENT_TOKEN:-}
-      # Server concurrency and prefix cache for load tests (see docs/load_testing.md).
-      MAX_CONCURRENT_USERS: ${MAX_CONCURRENT_USERS:-}
-      ENABLE_PREFIX_CACHE: ${ENABLE_PREFIX_CACHE:-false}
-      MAX_CONTEXT_LENGTH: ${MAX_CONTEXT_LENGTH:-}
-      BENCHLAB_MODELS_DIR: /app/models
-      BENCHLAB_HOST_MODELS_DIR: ${BENCHLAB_HOST_MODELS_DIR:-}
-      HF_HOME: /app/models/huggingface
-      HF_HUB_CACHE: /app/models/huggingface/hub
-      HF_TOKEN: ${HF_TOKEN:-}
-    volumes:
-      # Persistent, host-visible data -- the only things that survive
-      # outside of Docker.
-      - ./experiments:/app/experiments
-      - ./results:/app/results
-      - ./logs:/app/logs
-      - ${BENCHLAB_HOST_MODELS_DIR:-./models}:/app/models
-      # Docker socket so the API service can launch/stop provider containers.
-      - /var/run/docker.sock:/var/run/docker.sock
-    networks:
-      - benchlab
-    restart: unless-stopped
-
   frontend:
     build:
       context: .
@@ -64,35 +20,9 @@ services:
     image: benchlab-frontend:latest
     container_name: benchlab-frontend
     ports:
-      - "3000:80"
-    depends_on:
-      - backend
-    networks:
-      - benchlab
+      # Loopback only: the dashboard has no login and drives an API that starts processes.
+      - "127.0.0.1:3000:80"
+    extra_hosts:
+      # Lets nginx reach the API on the host (Linux needs this; Docker Desktop has it already).
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
-
-  cli:
-    build:
-      context: .
-      dockerfile: infrastructure/docker/cli.Dockerfile
-    image: benchlab-cli:latest
-    container_name: benchlab-cli
-    environment:
-      BENCHLAB_API_URL: http://backend:8000/api/v1
-      BENCHLAB_WEB_URL: http://localhost:3000
-    volumes:
-      - ./experiments:/app/experiments
-    depends_on:
-      - backend
-    networks:
-      - benchlab
-    # This service is meant to be invoked on-demand, e.g.:
-    #   docker compose run --rm cli experiment run experiments/examples/quickstart.yaml
-    # so it doesn't need to stay running as part of `docker compose up`.
-    profiles:
-      - cli
-
-networks:
-  benchlab:
-    name: benchlab-network
-    driver: bridge

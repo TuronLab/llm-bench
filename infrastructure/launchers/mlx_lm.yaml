@@ -1,0 +1,18 @@
+# mlx-lm's server on Apple Silicon. Text models only.
+name: mlx_lm
+description: mlx-lm OpenAI-compatible server, one MLX model per process.
+command: >-
+  mlx_lm.server --model {model}
+  --host {host} --port {port}
+  {serving_flags}
+env:
+  HF_HUB_CACHE: "{hf_cache}/hub"
+  HF_TOKEN: "{hf_token}"
+serving: mlx_lm
+memory_limit_unsupported: "mlx_lm.server has no memory limit flag (MLX can limit memory in code, but the server does not expose it)"
+download: huggingface
+requires: [mlx_lm.server]
+install_hint: "uv pip install mlx-lm (Apple Silicon)"
+version_package: mlx-lm
+options:
+  hf_token: null

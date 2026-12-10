@@ -1,13 +1,13 @@
 name: freetoken-metal-smoke
-description: "FreeToken-metal load test on Apple Silicon (served by the native macOS agent)."
+description: "FreeToken-metal load test on Apple Silicon, launched directly on this Mac."
 providers:
-  - type: freetoken-metal
-    options:
-      # Requests decoded together. ftm defaults to 1, so raise it to at least
-      # the largest value in load_testing.concurrent_users.
-      max_running_requests: 2
-      # context_length: 65536       # KV cache tokens (ftm --num-token)
-      # extra_args: ["--moe-strategy", "offload"]
+  - launcher_template: freetoken-metal
+    # options:
+    #   extra_args: ["--moe-strategy", "offload"]
+# Requests decoded together and the KV cache size come from the shared
+# MAX_CONCURRENT_USERS / MAX_CONTEXT_LENGTH settings (docs/load_testing.md);
+# ftm defaults to 1 request, so set MAX_CONCURRENT_USERS to at least the
+# largest value in load_testing.concurrent_users.
 models:
   # An MLX checkpoint: a Hugging Face ID (downloaded into the shared cache)
   # or an absolute checkpoint directory on the Mac.

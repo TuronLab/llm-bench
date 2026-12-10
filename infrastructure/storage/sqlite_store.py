@@ -8,6 +8,7 @@ semantics equivalent to the JSON backend.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 from datetime import datetime
@@ -17,6 +18,8 @@ from urllib.parse import unquote, urlparse
 from infrastructure.storage.result_helpers import aggregate_scores, primary_score
 from infrastructure.storage.schemas import BenchmarkResult, ExperimentRecord, LoadTestingResult
 
+logger = logging.getLogger("benchlab.storage.sqlite")
+
 
 def _json(model) -> str:
     return model.model_dump_json()
@@ -24,6 +27,16 @@ def _json(model) -> str:
 
 def _config_key(value: dict) -> str:
     return json.dumps(value, sort_keys=True, default=str)
+
+
+def _load_experiment(experiment_id: str, payload: str) -> ExperimentRecord | None:
+    """Parse a stored experiment; one saved in a shape that is no longer valid is skipped."""
+    try:
+        return ExperimentRecord.model_validate_json(payload)
+    except ValueError as exc:  # pydantic's ValidationError is a ValueError
+        logger.warning("Skipping experiment %s: it no longer validates (%s)", experiment_id,
+                       str(exc).splitlines()[0])
+        return None
 
 
 def _matches_timestamp(value: datetime, timestamp: str) -> bool:
@@ -74,8 +87,10 @@ class SQLiteStore:
 
     def get(self, experiment_id: str) -> ExperimentRecord | None:
         with self._lock:
-            row = self._connection.execute("SELECT payload FROM experiments WHERE id = ?", (experiment_id,)).fetchone()
-        return ExperimentRecord.model_validate_json(row["payload"]) if row else None
+            row = self._connection.execute(
+                "SELECT id, payload FROM experiments WHERE id = ?", (experiment_id,)
+            ).fetchone()
+        return _load_experiment(row["id"], row["payload"]) if row else None
 
     def delete(self, experiment_id: str) -> bool:
         with self._lock, self._connection:
@@ -83,8 +98,11 @@ class SQLiteStore:
 
     def list_all(self) -> list[ExperimentRecord]:
         with self._lock:
-            rows = self._connection.execute("SELECT payload FROM experiments ORDER BY created_at DESC").fetchall()
-        return [ExperimentRecord.model_validate_json(row["payload"]) for row in rows]
+            rows = self._connection.execute(
+                "SELECT id, payload FROM experiments ORDER BY created_at DESC"
+            ).fetchall()
+        loaded = (_load_experiment(row["id"], row["payload"]) for row in rows)
+        return [record for record in loaded if record is not None]
 
     def append(self, result: BenchmarkResult, overwrite: bool = False) -> Path:
         metadata = result.metadata

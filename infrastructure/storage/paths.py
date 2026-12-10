@@ -21,8 +21,7 @@ BENCHMARK_RESULTS_DIR = Path(os.environ.get("BENCHLAB_BENCHMARK_RESULTS_DIR", RE
 LOAD_TESTING_RESULTS_DIR = Path(os.environ.get("BENCHLAB_LOAD_TESTING_RESULTS_DIR", RESULTS_DIR / "load_testing"))
 SQLITE_PATH = Path(os.environ.get("BENCHLAB_SQLITE_PATH", RESULTS_DIR / "benchlab.db"))
 LOGS_DIR = Path(os.environ.get("BENCHLAB_LOGS_DIR", PROJECT_ROOT / "logs"))
-CONFIGS_DIR = Path(os.environ.get("BENCHLAB_CONFIGS_DIR", PROJECT_ROOT / "infrastructure" / "configs"))
 
 def ensure_directories() -> None:
-    for path in (EXPERIMENTS_DIR, RESULTS_DIR, BENCHMARK_RESULTS_DIR, LOAD_TESTING_RESULTS_DIR, LOGS_DIR, CONFIGS_DIR):
+    for path in (EXPERIMENTS_DIR, RESULTS_DIR, BENCHMARK_RESULTS_DIR, LOAD_TESTING_RESULTS_DIR, LOGS_DIR):
         path.mkdir(parents=True, exist_ok=True)

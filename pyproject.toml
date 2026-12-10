@@ -1,7 +1,7 @@
 [project]
 name = "llm-benchmarking-framework"
-version = "0.0.1"
-description = "Docker-native framework for benchmarking LLMs across multiple inference providers using lm-evaluation-harness."
+version = "0.2.0"
+description = "Framework for benchmarking LLMs across inference servers launched by YAML templates, using lm-evaluation-harness."
 requires-python = ">=3.11"
 authors = [{ name = "Pablo Turón" }]
 maintainers = [{ name = "Pablo Turón" }]
@@ -19,8 +19,9 @@ llm-bench = "apps.cli.main:app"
 
 [dependency-groups]
 api = [
-    "docker==7.1.0",
     "fastapi==0.115.0",
+    # Model downloads (also pulled in by lm-eval through transformers).
+    "huggingface-hub",
     "lm-eval[api]==0.4.5",
     # lm-eval 0.4.5 imports AutoModelForVision2Seq, removed by Transformers 5.
     "transformers==4.45.2",

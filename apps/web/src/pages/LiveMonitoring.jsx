@@ -60,6 +60,9 @@ export default function LiveMonitoring() {
   }, [record]);
 
   const currentJob = record?.jobs.find((j) => j.status === "running");
+  // What the catalogue makes this experiment skip (a model a launcher has no entry for, a mistyped launcher name).
+  const warnings = record?.warnings || [];
+  const unfinished = record && TERMINAL.has(record.status) ? record.jobs.filter((j) => j.status !== "completed") : [];
 
   const cancel = async () => {
     if (!selectedId) return;
@@ -81,6 +84,13 @@ export default function LiveMonitoring() {
       </div>
 
       {error && <div className="panel error-text">{error}</div>}
+
+      {warnings.length > 0 && (
+        <div className="panel">
+          <strong>Warnings</strong>
+          <ul>{warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+        </div>
+      )}
 
       {record && summary && (
         <>
@@ -124,11 +134,12 @@ export default function LiveMonitoring() {
             <h2 style={{ marginTop: 0 }}>Jobs</h2>
             <table>
               <thead>
-                <tr><th>Model</th><th>Benchmark</th><th>Status</th><th>Error</th><th></th></tr>
+                <tr><th>Provider</th><th>Model</th><th>Benchmark</th><th>Status</th><th>Error</th><th></th></tr>
               </thead>
               <tbody>
                 {record.jobs.map((job) => (
                   <tr key={job.id}>
+                    <td>{job.provider_name}</td>
                     <td>{job.model}</td>
                     <td>{job.benchmark}</td>
                     <td><span className={`badge ${job.status}`}>{job.status}</span></td>
@@ -143,6 +154,23 @@ export default function LiveMonitoring() {
               </tbody>
             </table>
           </div>
+
+          {unfinished.length > 0 && (
+            <div className="panel">
+              <h2 style={{ marginTop: 0 }}>Did not complete ({unfinished.length})</h2>
+              <ul>
+                {unfinished.map((job) => (
+                  <li key={job.id}>
+                    {job.provider_name} / {job.model} / {job.benchmark}: {job.status}{job.error ? `: ${job.error}` : ""}
+                  </li>
+                ))}
+              </ul>
+              <div style={{ fontSize: 13, color: "var(--muted)" }}>
+                Jobs that already completed are skipped when you launch the same experiment again, so only
+                these will run once the cause is fixed.
+              </div>
+            </div>
+          )}
 
           {selectedJobId && (
             <div className="panel">

@@ -1,0 +1,19 @@
+# Ollama run directly on this machine, on its own free port so it never
+# collides with an Ollama you already have running. One server serves every
+# model of the experiment; missing models are pulled once it is up.
+# Models are stored in <models dir>/ollama; to reuse ~/.ollama set
+#   launcher: {env: {OLLAMA_MODELS: /Users/you/.ollama/models}}
+name: ollama
+description: Ollama server shared by every model of the experiment.
+command: ollama serve
+env:
+  OLLAMA_HOST: "{host}:{port}"
+  OLLAMA_MODELS: "{models_dir}/ollama"
+multi_model: true
+serving: ollama
+memory_limit_unsupported: "ollama serve has no memory limit setting (ollama-docker enforces one with Docker's --memory)"
+download: ollama
+requires: [ollama]
+install_hint: "brew install ollama (or https://ollama.com/download)"
+version_command: ollama --version
+vision_probe: ollama

@@ -1,15 +1,14 @@
 name: smoke-llamacpp
-description: "Minimal llama.cpp provider smoke test."
+description: "Minimal llama.cpp smoke test."
 
 providers:
-  - type: llamacpp
-    options:
-      model_path: /Users/pabloturon/Documents/Proyectos/llm-bench/models/qwen2.5-0.5b-instruct-q4_k_m.gguf
-      port: 8081
-      gpus: false
+  - launcher_template: llamacpp
 
 models:
-  - /Users/pabloturon/Documents/Proyectos/llm-bench/models/qwen2.5-0.5b-instruct-q4_k_m.gguf
+  # Downloaded for you; an absolute path to a .gguf file works too.
+  - name: qwen2.5-0.5b
+    serve:
+      llamacpp: Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M
 
 benchmarks:
   - gsm8k

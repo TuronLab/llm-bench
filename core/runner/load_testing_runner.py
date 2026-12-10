@@ -28,8 +28,14 @@ def run_load_testing_test(
     concurrent_users: int,
     mode: LoadTestingModeConfig,
     generation=None,
+    served_model: str | None = None,
 ) -> LoadTestingResult:
-    """Run a burst of concurrent streaming requests and summarize its performance."""
+    """Run a burst of concurrent streaming requests and summarize its performance.
+
+    ``model`` is the name the result is stored under; ``served_model`` is the id
+    the server is asked for, when it calls the model something else.
+    """
+    request_model = served_model or model
     endpoint = provider.endpoint().rstrip("/")
     if not endpoint:
         raise ProviderError("LoadTesting tests require a provider with an OpenAI-compatible HTTP endpoint")
@@ -45,7 +51,7 @@ def run_load_testing_test(
     }
 
     total_requests = concurrent_users * config.requests_per_user
-    safe_options = metric_provider_options(provider.config.options)
+    safe_options = metric_provider_options(provider.config.recorded)
     options = provider.config.options
     device = options.get("device")
     if device is None:
@@ -101,7 +107,7 @@ def run_load_testing_test(
     }
     image_data_url = None
     if mode.image:
-        compatible, reason = provider.vision_compatibility(model)
+        compatible, reason = provider.vision_compatibility(request_model)
         result_kwargs["metadata"]["common"]["vision_compatibility"] = reason
         if not compatible:
             return LoadTestingResult(
@@ -119,7 +125,7 @@ def run_load_testing_test(
         with ThreadPoolExecutor(max_workers=concurrent_users) as executor:
             futures = [
                 executor.submit(
-                    _stream_request, provider, endpoint, model, config, input_text,
+                    _stream_request, provider, endpoint, request_model, config, input_text,
                     image_data_url, start_gate, generation,
                 )
                 for _ in range(total_requests)

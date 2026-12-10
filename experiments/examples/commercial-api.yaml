@@ -1,0 +1,30 @@
+# Benchmark a hosted, key-protected OpenAI-compatible API (OpenAI, Together, Groq, a
+# LiteLLM proxy, ...). Nothing is started or stopped: the tests are pointed at the endpoint.
+#
+# The key is read from the environment of the API when the experiment runs and is never
+# stored: export it (or put it in .env) before starting the API,
+#   export OPENAI_API_KEY=sk-...
+#   uv run --group api uvicorn apps.api.app.main:app
+# The load test sends real, billed requests, so this one is deliberately tiny.
+name: hosted-api
+description: "Load test of a hosted OpenAI-compatible API, with its key taken from the environment."
+
+providers:
+  - launcher_template: openai_compatible
+    name: openai
+    options:
+      endpoint: ${OPENAI_BASE_URL:-https://api.openai.com/v1}   # default when unset
+      api_key: ${OPENAI_API_KEY}
+
+models:
+  - gpt-4o-mini
+
+benchmarks: []
+
+load_testing:
+  concurrent_users: [1, 2]
+  modes:
+    - name: load
+      input: "Explain what an LLM is in a short paragraph."
+  max_output_tokens: 64
+  requests_per_user: 1

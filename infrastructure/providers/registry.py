@@ -1,52 +1,33 @@
 """
-Central registry mapping provider `type` strings (as used in experiment YAML
-and API payloads) to concrete `Provider` subclasses.
+Maps a provider's launcher template to the class that runs it.
 
-Adding a new provider is a two-step process:
-    1. Implement the class in `infrastructure/providers/<name>_provider.py`.
-    2. Add one line to `_REGISTRY` below.
-No other file in the framework needs to change.
+Every server this framework starts is a `LauncherProvider` configured by a
+YAML template in `infrastructure/launchers/`, so adding one needs no code.
+Two kinds of template are not launched: `external` (an endpoint that is
+already running) and `harness` (evaluated in-process by lm-evaluation-harness).
 """
 
 from __future__ import annotations
 
 from infrastructure.providers.base import Provider, ProviderConfig
-from infrastructure.providers.freetoken_provider import FreeTokenProvider
 from infrastructure.providers.huggingface_provider import HuggingFaceProvider
-from infrastructure.providers.llamacpp_provider import LlamaCppProvider
-from infrastructure.providers.mlx_provider import MLXProvider
-from infrastructure.providers.ollama_provider import OllamaProvider
+from infrastructure.providers.launcher_provider import LauncherProvider
+from infrastructure.providers.launcher_templates import available_template_names, builtin_templates
 from infrastructure.providers.openai_compatible_provider import OpenAICompatibleProvider
-from infrastructure.providers.vllm_provider import VLLMProvider
-
-_REGISTRY: dict[str, type[Provider]] = {
-    "freetoken": FreeTokenProvider,
-    "mlx_lm": MLXProvider,
-    "vllm_mlx": MLXProvider,
-    "metal-llamacpp": MLXProvider,
-    "freetoken-metal": MLXProvider,
-    "vllm": VLLMProvider,
-    "ollama": OllamaProvider,
-    "llamacpp": LlamaCppProvider,
-    "openai_compatible": OpenAICompatibleProvider,
-    "huggingface": HuggingFaceProvider,
-}
 
 
 def available_provider_types() -> list[str]:
-    return sorted(_REGISTRY.keys())
-
-
-def register_provider(type_name: str, cls: type[Provider]) -> None:
-    """Allow third-party code / plugins to register additional providers at runtime."""
-    _REGISTRY[type_name] = cls
+    return available_template_names()
 
 
 def create_provider(config: ProviderConfig) -> Provider:
-    try:
-        cls = _REGISTRY[config.type]
-    except KeyError as exc:
+    template = config.template or builtin_templates().get(config.type)
+    if template is None:
         raise ValueError(
-            f"Unknown provider type '{config.type}'. Available types: {', '.join(available_provider_types())}"
-        ) from exc
-    return cls(config)
+            f"Unknown launcher template '{config.type}'. Available: {', '.join(available_provider_types())}"
+        )
+    if template.kind == "external":
+        return OpenAICompatibleProvider(config)
+    if template.kind == "harness":
+        return HuggingFaceProvider(config)
+    return LauncherProvider(config)

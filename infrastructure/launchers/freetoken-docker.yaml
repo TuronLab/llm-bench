@@ -1,0 +1,34 @@
+# FreeToken in a container. The image is built from
+# infrastructure/docker/freetoken.Dockerfile the first time it is needed.
+# Needs Linux x86_64, NVIDIA driver r580+ and the NVIDIA Container Toolkit.
+name: freetoken-docker
+description: FreeToken server in a Docker container.
+command: >-
+  docker run --rm --name {container_name} -p 127.0.0.1:{port}:1919 --gpus {gpus}
+  --shm-size {shm_size}
+  -v {hf_cache}:/root/.cache/huggingface {model_mount}
+  -e HF_TOKEN
+  {image}
+  serve --model {container_model} --served-model-name {model}
+  --host 0.0.0.0 --port 1919
+  --gpu {gpu}
+  --max-output-tokens {max_output_tokens}
+  {serving_flags}
+env:
+  HF_TOKEN: "{hf_token}"
+health_path: /health
+serving: freetoken
+memory_limit_unsupported: "ft serve documents no memory limit flag, and Docker's --memory would only cap host memory, not the GPU's"
+download: huggingface
+requires: [docker]
+install_hint: "Install Docker (https://docs.docker.com/get-docker/) and start it"
+docker_build:
+  image: "benchlab-freetoken:0.2.3"
+  dockerfile: infrastructure/docker/freetoken.Dockerfile
+options:
+  image: "benchlab-freetoken:0.2.3"
+  gpus: all          # --gpus value; null runs without GPUs
+  shm_size: 1g
+  gpu: null
+  max_output_tokens: null
+  hf_token: null

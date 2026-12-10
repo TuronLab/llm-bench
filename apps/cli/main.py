@@ -2,8 +2,8 @@
 `bench` -- command line interface for the LLM Benchmarking Framework.
 
 The CLI is a thin client over the REST API exposed by the API service,
-so it works identically whether that service is running locally via Docker
-Compose or on a remote host (configure with `BENCHLAB_API_URL`).
+so it works identically whether that service is running on this machine or
+on a remote host (configure with `BENCHLAB_API_URL`).
 """
 
 from __future__ import annotations

@@ -268,3 +268,72 @@ def test_estimated_tokens_include_reasoning_text(fake_server):
 
     assert metrics["tokens_estimated"] is True
     assert metrics["output_tokens"] == 5
+
+
+def test_results_keep_the_catalogue_name_while_requests_use_the_served_name(fake_server):
+    provider = _FakeProvider(fake_server, vision_capable=True)
+    config = LoadTestingConfig(concurrent_users=[1], modes=[LoadTestingModeConfig(name="load", input="hi")])
+
+    result = run_load_testing_test(provider, "qwen3-35b", config, 1, config.modes[0],
+                                   served_model="Qwen3-35B-4bit")
+
+    assert result.model == "qwen3-35b"
+    assert _FakeOpenAIHandler.requests[-1]["model"] == "Qwen3-35B-4bit"
+
+
+def test_the_served_name_defaults_to_the_model_name(fake_server):
+    provider = _FakeProvider(fake_server, vision_capable=True)
+    config = LoadTestingConfig(concurrent_users=[1], modes=[LoadTestingModeConfig(name="load", input="hi")])
+
+    result = run_load_testing_test(provider, "fake-vision", config, 1, config.modes[0])
+
+    assert result.model == "fake-vision"
+    assert _FakeOpenAIHandler.requests[-1]["model"] == "fake-vision"
+
+
+def test_the_result_records_the_options_as_written_not_what_was_read_from_the_environment(fake_server):
+    provider = _FakeProvider(fake_server, vision_capable=False)
+    provider.config.options = {"endpoint": fake_server, "extra_args": ["--api-key", "sk-live-123456"]}
+    provider.config.recorded_options = {"endpoint": fake_server, "extra_args": ["--api-key", "${K}"]}
+    config = LoadTestingConfig(concurrent_users=[1], modes=[LoadTestingModeConfig(name="load", input="hello")])
+
+    result = run_load_testing_test(provider, "fake-vision", config, 1, config.modes[0])
+
+    assert result.provider_options == {"extra_args": ["--api-key", "${K}"]}
+    assert "sk-live-123456" not in result.model_dump_json()
+
+
+def test_each_concurrency_level_reports_the_cpu_and_gpu_the_server_used(fake_server):
+    """Every level is measured on its own, so the groups of users can be compared."""
+    provider = _FakeProvider(fake_server, vision_capable=True)
+    started = time.monotonic()
+
+    def busy_server():
+        now = time.monotonic()  # half a core, whenever it is looked at
+        return {"memory_bytes": 1, "cpu_seconds": {7: 0.5 * (now - started)}, "cpu_source": "fake",
+                "taken_at": now, "gpu_utilization_percent": 60.0, "gpu_utilization_source": "fake_gpu"}
+
+    provider.memory_sample = busy_server
+    config = LoadTestingConfig(
+        concurrent_users=[1], modes=[LoadTestingModeConfig(name="load", input="Hello")]
+    )
+
+    result = run_load_testing_test(provider, "fake-vision", config, 1, config.modes[0])
+
+    assert result.metrics["cpu_mean_percent"] == pytest.approx(50)
+    assert result.metrics["cpu_peak_percent"] >= result.metrics["cpu_mean_percent"] - 1e-9
+    assert result.metrics["cpu_source"] == "fake"
+    assert result.metrics["gpu_utilization_mean_percent"] == 60.0
+    assert result.metrics["gpu_utilization_source"] == "fake_gpu"
+
+
+def test_a_server_that_cannot_be_measured_leaves_cpu_and_gpu_empty(fake_server):
+    provider = _FakeProvider(fake_server, vision_capable=True)
+    config = LoadTestingConfig(
+        concurrent_users=[1], modes=[LoadTestingModeConfig(name="load", input="Hello")]
+    )
+
+    result = run_load_testing_test(provider, "fake-vision", config, 1, config.modes[0])
+
+    assert result.metrics["cpu_mean_percent"] is None
+    assert result.metrics["gpu_utilization_mean_percent"] is None

@@ -45,7 +45,16 @@ class ExperimentStore:
             path = self._path(experiment_id)
             if not path.exists():
                 return None
+            return self._load(path)
+
+    def _load(self, path: Path) -> Optional[ExperimentRecord]:
+        """Parse a record file; one saved in a shape that is no longer valid is skipped."""
+        try:
             return ExperimentRecord.model_validate_json(path.read_text(encoding="utf-8"))
+        except ValueError as exc:  # pydantic's ValidationError is a ValueError
+            logger.warning("Skipping experiment %s: it no longer validates (%s)", path.stem,
+                           str(exc).splitlines()[0])
+            return None
 
     def delete(self, experiment_id: str) -> bool:
         path = self._path(experiment_id)
@@ -55,12 +64,7 @@ class ExperimentStore:
         return False
 
     def list_all(self) -> list[ExperimentRecord]:
-        records = []
-        for path in sorted(self._dir.glob("*.json")):
-            try:
-                records.append(ExperimentRecord.model_validate_json(path.read_text(encoding="utf-8")))
-            except Exception:  # noqa: BLE001
-                logger.exception("Failed to load experiment record from %s", path)
+        records = [record for record in map(self._load, sorted(self._dir.glob("*.json"))) if record]
         records.sort(key=lambda r: r.created_at, reverse=True)
         return records
 

@@ -1,0 +1,19 @@
+# vllm-mlx on Apple Silicon; also serves vision models. If the server does not
+# advertise image input, list them under options.vision_models.
+name: vllm_mlx
+description: vllm-mlx OpenAI-compatible server, one MLX model per process.
+command: >-
+  vllm-mlx serve {model} --served-model-name {model}
+  --host {host} --port {port}
+  {serving_flags} {memory_flags}
+env:
+  HF_HUB_CACHE: "{hf_cache}/hub"
+  HF_TOKEN: "{hf_token}"
+serving: vllm_mlx
+memory_limit: vllm_mlx      # MAX_MEMORY becomes --gpu-memory-utilization, a fraction of the unified memory
+download: huggingface
+requires: [vllm-mlx]
+install_hint: "uv pip install vllm-mlx (Apple Silicon)"
+version_package: vllm-mlx
+options:
+  hf_token: null

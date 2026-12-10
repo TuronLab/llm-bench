@@ -1,125 +1,116 @@
-"""Endpoints exposing provider type metadata and live model listings."""
+"""Endpoints exposing the launcher templates and live model listings of external endpoints."""
 
 from __future__ import annotations
 
 import logging
+from typing import Any
+from urllib.parse import urlparse
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Body, HTTPException
 
 from infrastructure.providers.base import ProviderConfig, ProviderError
+from infrastructure.providers.launcher_templates import LauncherTemplate, builtin_templates
+from infrastructure.providers.option_env import SECRET_OPTIONS, EnvironmentReferenceError, expand_options
 from infrastructure.providers.registry import available_provider_types, create_provider
 
 logger = logging.getLogger("benchlab.api.providers")
 router = APIRouter(prefix="/providers", tags=["providers"])
 
-# Describes the user-facing configuration schema for each provider type, so
-# the web UI's experiment wizard can dynamically render only relevant fields
-# ("Depending on the selected provider, dynamically request the appropriate
-# configuration").
-PROVIDER_CONFIG_SCHEMAS: dict[str, list[dict]] = {
-    "mlx_lm": [
-        {"key": "agent_url", "label": "MLX agent URL", "type": "string"},
-    ],
-    "vllm_mlx": [
-        {"key": "agent_url", "label": "MLX agent URL", "type": "string"},
-    ],
-    "metal-llamacpp": [
-        {"key": "agent_url", "label": "macOS agent URL", "type": "string"},
-        {"key": "context_length", "label": "Context Length", "type": "integer", "default": 4096},
-        {"key": "gpu_layers", "label": "GPU Layers", "type": "integer", "default": 999},
-        {"key": "threads", "label": "CPU Threads", "type": "integer"},
-    ],
-    "freetoken-metal": [
-        {"key": "agent_url", "label": "macOS agent URL", "type": "string"},
-        {"key": "model", "label": "Checkpoint directory or MLX model ID", "type": "string", "required": True},
-        {"key": "max_running_requests", "label": "Max Running Requests", "type": "integer", "default": 1},
-        {"key": "context_length", "label": "KV cache tokens", "type": "integer"},
-    ],
-    "freetoken": [
-        {"key": "model", "label": "Model", "type": "string", "required": True},
-        {"key": "manage", "label": "Launch FreeToken", "type": "boolean", "default": True},
-        {"key": "runtime", "label": "Runtime (docker or native)", "type": "string", "default": "docker"},
-        {"key": "image", "label": "Docker image", "type": "string", "default": "benchlab-freetoken:0.2.3"},
-        {"key": "host", "label": "Host", "type": "string", "default": "127.0.0.1"},
-        {"key": "port", "label": "Port", "type": "integer", "default": 1919},
-        {"key": "api_key", "label": "API Key", "type": "secret"},
-        {"key": "gpu", "label": "GPU", "type": "string", "default": "0"},
-        {"key": "max_running_requests", "label": "Max Running Requests", "type": "integer", "default": 4},
-        {"key": "host_models_dir", "label": "Host Hugging Face cache", "type": "string"},
-    ],
-    "vllm": [
-        {"key": "model", "label": "Model", "type": "string", "required": True},
-        {"key": "tensor_parallel_size", "label": "Tensor Parallelism", "type": "integer", "default": 1},
-        {
-            "key": "gpu_memory_utilization",
-            "label": "GPU Memory Utilization",
-            "type": "number",
-            "default": 0.9,
-        },
-        {"key": "dtype", "label": "Dtype", "type": "string", "default": "auto"},
-        {"key": "port", "label": "Port", "type": "integer", "default": 8000},
-    ],
-    "ollama": [
-        {"key": "host", "label": "Host", "type": "string", "default": "localhost"},
-        {"key": "port", "label": "Port", "type": "integer", "default": 11434},
-        {"key": "manage", "label": "Launch container", "type": "boolean", "default": True},
-    ],
-    "llamacpp": [
-        {"key": "model_path", "label": "Model Path", "type": "string", "required": True},
-        {"key": "context_length", "label": "Context Length", "type": "integer", "default": 4096},
-        {"key": "gpu_layers", "label": "GPU Layers", "type": "integer", "default": 0},
-    ],
-    "openai_compatible": [
-        {"key": "endpoint", "label": "Endpoint", "type": "string", "required": True},
-        {"key": "api_key", "label": "API Key", "type": "secret"},
-        {"key": "model", "label": "Model", "type": "string", "required": True},
-    ],
-    "huggingface": [
-        {"key": "model", "label": "Model ID", "type": "string", "required": True},
-        {"key": "device", "label": "Device", "type": "string", "default": "cpu"},
-        {"key": "dtype", "label": "Dtype", "type": "string", "default": "auto"},
-        {"key": "batch_size", "label": "Batch Size", "type": "string", "default": "auto"},
-        {"key": "trust_remote_code", "label": "Trust Remote Code", "type": "boolean", "default": False},
-        {"key": "revision", "label": "Revision", "type": "string"},
-    ],
-}
+# The model is chosen in the experiment's catalogue, never as a provider option.
+_CATALOGUE_OPTIONS = frozenset({"model", "model_path"})
+# Options only an external endpoint cannot work without.
+_REQUIRED_OPTIONS = {"external": frozenset({"endpoint"})}
+
+
+def _field_type(key: str, default: Any) -> str:
+    if key in SECRET_OPTIONS:
+        return "secret"
+    if isinstance(default, bool):
+        return "boolean"
+    if isinstance(default, int):
+        return "integer"
+    if isinstance(default, float):
+        return "number"
+    return "string"
+
+
+def option_schema(template: LauncherTemplate) -> list[dict[str, Any]]:
+    """The form fields the experiment wizard shows for ``template``, from its declared options.
+
+    Declared options with no default (``null``) are optional unless an external
+    endpoint cannot work without them.
+    """
+    required = _REQUIRED_OPTIONS.get(template.kind, frozenset())
+    fields = []
+    for key, default in template.options.items():
+        if key in _CATALOGUE_OPTIONS:
+            continue
+        field: dict[str, Any] = {"key": key, "label": key.replace("_", " ").capitalize(),
+                                 "type": _field_type(key, default)}
+        if default is not None:
+            field["default"] = default
+        if key in required:
+            field["required"] = True
+        fields.append(field)
+    return fields
+
+
+def _template_summary(template: LauncherTemplate) -> dict[str, Any]:
+    return {
+        "kind": template.kind,
+        "description": template.description,
+        "runs_in_docker": template.is_docker,
+        "multi_model": template.multi_model,
+        "requires": list(template.requires),
+        "install_hint": template.install_hint,
+    }
 
 
 @router.get("")
 def list_providers():
+    templates = builtin_templates()
+    names = available_provider_types()
     return {
-        "types": available_provider_types(),
-        "schemas": PROVIDER_CONFIG_SCHEMAS,
+        "types": names,
+        "schemas": {name: option_schema(templates[name]) for name in names},
+        "templates": {name: _template_summary(templates[name]) for name in names},
     }
 
 
-@router.get("/{provider_type}/models")
-def list_models(provider_type: str, request: Request, name: str = "probe"):
+@router.post("/{provider_type}/models")
+def list_models(provider_type: str, body: dict[str, Any] = Body(default_factory=dict), name: str = "probe"):
     """
-    Probe a provider for its currently available models.
+    Probe an external OpenAI-compatible endpoint for the models it serves.
 
-    Meaningful for providers that expose a catalog before you pick a model
-    to run (Ollama's already-pulled models, an OpenAI-compatible API's
-    `/models` listing). vLLM and llama.cpp serve exactly one model per
-    running instance, decided at *launch* time, so there is nothing to list
-    ahead of time for them -- the experiment builder simply takes a free-text
-    model id / file path for those two (see PROVIDER_CONFIG_SCHEMAS above).
+    Launched servers (vLLM, llama.cpp, Ollama, ...) start only when an
+    experiment runs, so there is nothing to list ahead of time: their models
+    come from the experiment's catalogue.
 
-    Provider-specific connection options (host, port, endpoint, api_key,
-    ...) are passed as query parameters and forwarded verbatim into the
-    provider's options.
+    The connection options (endpoint, api_key, ...) are the JSON body and are
+    forwarded into the provider's options; a ${VAR} in one is read from the
+    environment of the API. It is a POST, not a GET, because it sends that key
+    to the endpoint it is given: a web page of another site must not be able to
+    trigger it by embedding a link.
     """
-    if provider_type in ("freetoken", "vllm", "llamacpp", "mlx_lm", "vllm_mlx",
-                         "metal-llamacpp", "freetoken-metal"):
+    template = builtin_templates().get(provider_type)
+    if template is None:
+        raise HTTPException(status_code=404, detail=f"Unknown launcher template '{provider_type}'")
+    if template.kind != "external":
         raise HTTPException(
             status_code=400,
             detail=(
-                f"'{provider_type}' serves a single model chosen at launch time; "
-                "there is no catalog to list ahead of time. Enter the model "
-                "id or file path directly."
+                f"'{provider_type}' starts its own server when the experiment runs, so there is "
+                "nothing to list ahead of time. Name the models in the experiment's catalogue."
             ),
         )
-    options = {k: v for k, v in request.query_params.items() if k != "name"}
+    try:
+        options = expand_options(body)
+    except EnvironmentReferenceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    endpoint = urlparse(str(options.get("endpoint", "")))
+    if "endpoint" in options and (endpoint.scheme not in ("http", "https") or not endpoint.netloc):
+        # The probe makes a request from this machine: nothing but http(s) to a host.
+        raise HTTPException(status_code=400, detail="The endpoint must be an http:// or https:// URL")
     try:
         provider = create_provider(ProviderConfig(name=name, type=provider_type, options=options))
         return {"models": [m.__dict__ for m in provider.list_models()]}

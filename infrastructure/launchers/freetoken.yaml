@@ -1,0 +1,24 @@
+# FreeToken (`ft`) run directly on this machine: Linux x86_64, NVIDIA driver
+# r580+. On Apple Silicon use freetoken-metal. Docker variant: freetoken-docker.
+name: freetoken
+description: FreeToken server, one model per process.
+command: >-
+  ft serve --model {model} --served-model-name {model}
+  --host {host} --port {port}
+  --gpu {gpu}
+  --max-output-tokens {max_output_tokens}
+  {serving_flags}
+env:
+  HF_HUB_CACHE: "{hf_cache}/hub"
+  HF_TOKEN: "{hf_token}"
+health_path: /health
+serving: freetoken
+memory_limit_unsupported: "ft serve documents no memory limit flag"
+download: huggingface
+requires: [ft]
+install_hint: "Install FreeToken so that `ft` is on the PATH"
+version_command: ft --version
+options:
+  gpu: null
+  max_output_tokens: null
+  hf_token: null

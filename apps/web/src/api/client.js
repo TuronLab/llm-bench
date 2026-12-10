@@ -20,8 +20,8 @@ async function request(path, options = {}) {
 
 export const api = {
   listProviders: () => request("/providers"),
-  listModels: (providerType, params) =>
-    request(`/providers/${providerType}/models?${new URLSearchParams(params)}`),
+  listModels: (providerType, options) =>
+    request(`/providers/${providerType}/models`, { method: "POST", body: JSON.stringify(options) }),
   listBenchmarks: () => request("/benchmarks"),
 
   listExperiments: () => request("/experiments"),

@@ -1,0 +1,11 @@
+# Any service that already exposes the OpenAI /v1/chat/completions API (the
+# OpenAI API, Together, Groq, an Ollama or LiteLLM you run yourself, ...).
+# Nothing is started or stopped; the framework only points the tests at it.
+name: openai_compatible
+kind: external
+serving: remote
+description: An OpenAI-compatible endpoint that is already running.
+options:
+  endpoint: null   # required, e.g. https://api.openai.com/v1
+  api_key: null
+  model: null

@@ -16,26 +16,25 @@ generation quality while also measuring *time to first token*, latency,
 throughput, output speed, and error rates across models and providers. The
 framework orchestrates the providers, persists experiment definitions, logs,
 raw output, and metrics, and exposes the same workflow through a REST API, CLI,
-and web dashboard. Docker images install Python dependencies with
-[uv](https://docs.astral.sh/uv/) for faster, cached builds.
+and web dashboard. Everything runs on your machine, managed with
+[uv](https://docs.astral.sh/uv/).
 
-The project is intended for controlled comparisons that public leaderboards do not always cover: model revisions, quantized variants, and configurations deployed on your own hardware. It supports **FreeToken**, **vLLM**, **mlx-lm**, **vllm-mlx**, **FreeToken-metal**, **Ollama**, **llama.cpp/GGUF** (including native Metal), and existing **OpenAI-compatible APIs**.
+The project is intended for controlled comparisons that public leaderboards do not always cover: model revisions, quantized variants, and configurations deployed on your own hardware. It supports **FreeToken**, **vLLM**, **mlx-lm**, **vllm-mlx**, **FreeToken-metal**, **oMLX**, **Magnitude**, **Ollama**, **llama.cpp/GGUF** (including native Metal), each natively or, where it makes sense, in Docker, and existing **OpenAI-compatible APIs**. Adding another server means writing the command that serves a model.
 
 All experiment results and execution state can be persisted either as **JSON
 files** or in a **SQLite database**, depending on the selected storage backend.
 
 ## Quick start
 
-To use `llm-bench`, start `backend`, which runs evaluations, and `frontend`, the browser dashboard for creating comparisons, tracking progress, and reviewing scores.
+The orchestrator (API, CLI, lm-evaluation-harness) and the servers under test all run directly on your machine. The framework launches each server with a command, runs the tests against its OpenAI-compatible API, and stops it. Docker is only used by the `*-docker` launchers.
 
 ```bash
-docker compose up -d --build backend frontend
-docker compose run --build --rm cli experiment run experiments/examples/quickstart.yaml
+uv sync --group api
+uv run --group api uvicorn apps.api.app.main:app          # the API, on :8000 (keep it running)
+uv run llm-bench experiment run experiments/examples/quickstart.yaml   # in another terminal
 ```
 
-This starts the API and dashboard, downloads the two small Ollama models in the example, and runs a short comparison. Open the dashboard at `http://localhost:3000`.
-
-You can run the same experiment with the native `llm-bench` command after installing it; see the next section.
+This runs `ollama serve` (install Ollama first, `brew install ollama`), pulls the two small models in the example, and runs a short comparison. The web dashboard is a React app: run `npm install && npm run dev` in `apps/web` and open `http://localhost:5173`, or serve it with `docker compose up -d --build` at `http://localhost:3000`.
 
 The quickstart evaluates two small models on a limited sample. For a *real
 comparison*, copy the template and give both candidates the same benchmark list
@@ -43,8 +42,8 @@ and harness options:
 
 ```bash
 cp infrastructure/templates/experiment_template.yaml experiments/my-comparison.yaml
-docker compose run --rm cli experiment validate experiments/my-comparison.yaml
-docker compose run --rm cli experiment run experiments/my-comparison.yaml
+uv run llm-bench experiment validate experiments/my-comparison.yaml
+uv run llm-bench experiment run experiments/my-comparison.yaml
 ```
 
 A minimal experiment definition looks like this:
@@ -53,11 +52,7 @@ A minimal experiment definition looks like this:
 name: simple-ollama-test
 
 providers:
-  - type: ollama
-    options:
-      manage: false
-      host: host.docker.internal
-      port: 11434
+  - launcher_template: ollama        # runs `ollama serve` locally; ollama-docker runs it in a container
 
 # Optional
 generation:
@@ -85,9 +80,39 @@ load_testing:
 
 Alternatively, you can use the dashboard's **New Experiment** screen if you prefer not to edit YAML.
 
-> **Note:** Docker Engine 24+ and Docker Compose v2 are required. The default
-> installation and quickstart are CPU-only; install the NVIDIA Container Toolkit
-> only if you explicitly enable GPU-backed providers.
+### Launchers: how a server is started
+
+`launcher_template` names a YAML file in [`infrastructure/launchers/`](infrastructure/launchers/) with the command that serves one model (`vllm serve {model} --port {port}`, `docker run ... {image}`, ...). It is also the name shown in the results' provider column. Built in: `vllm`, `llamacpp`, `ollama`, `freetoken`, `freetoken-metal`, `mlx_lm`, `vllm_mlx`, `omlx`, `magnitude` (all local), `vllm-docker`, `llamacpp-docker`, `ollama-docker`, `freetoken-docker`, plus `openai_compatible` and `huggingface`. To benchmark another server, add a file to that folder with the command that serves one model (`command: my-server --model {model} --port {port}`); the experiment itself can only pick a launcher and set its options, never supply a command. A key or token goes in the options, preferably as `${ENV_VAR}` so it is not stored:
+
+```yaml
+providers:
+  - launcher_template: openai_compatible
+    options:
+      endpoint: https://api.openai.com/v1
+      api_key: ${OPENAI_API_KEY}
+```
+
+Models form a catalogue, so one YAML knows how every launcher serves every model, and downloads are automatic:
+
+```yaml
+providers: [{launcher_template: vllm}, {launcher_template: llamacpp}, {launcher_template: ollama}]
+models:
+  - name: qwen3-8b
+    serve:
+      vllm: Qwen/Qwen3-8B
+      llamacpp: Qwen/Qwen3-8B-GGUF:Q4_K_M
+      ollama: qwen3:8b
+```
+
+Load tests only measure the server if its KV/prefix cache does not answer for it, so **every launcher starts with its cache off** (`ENABLE_PREFIX_CACHE=false`), and each result records what was possible: `disabled`, or `not configurable` for servers with no switch (Ollama, Magnitude, FreeToken-metal, remote endpoints). Settings that would let a cache or speculative decoding back in are refused in experiments with load testing. See [load testing](docs/load_testing.md#the-prefix-cache-is-off-by-default).
+
+`MAX_MEMORY` (GB or a percentage) caps the memory of every launched server so providers can be compared on the same budget or a smaller machine can be simulated; launchers that cannot be capped run uncapped and warn why. Load tests also record the **CPU** and **GPU load** of the server at every concurrency level. See [memory limit](docs/load_testing.md#memory-limit) and [CPU and GPU consumption](docs/load_testing.md#cpu-and-gpu-consumption).
+
+See [providers and experiment definitions](docs/providers.md) for every launcher, the command placeholders, how downloads work, and the oMLX and Magnitude notes. The executables a launcher needs (`vllm`, `llama-server`, `ollama`, `docker`, ...) must be on your `PATH`; if one is missing, the job fails with how to install it.
+
+> **Note:** Docker is needed only for the `*-docker` launchers (Docker Engine 24+; the NVIDIA Container Toolkit only for GPU containers).
+
+> **Security:** the API runs the commands of launchers and experiments as you, so keep it on `127.0.0.1`. It only accepts the dashboard's origins and local host names by default (`BENCHLAB_CORS_ORIGINS`, `BENCHLAB_ALLOWED_HOSTS`), and the Docker launchers and the dashboard publish their ports on loopback only. See [Security](docs/providers.md#security).
 
 ## CLI installation and use
 
@@ -103,8 +128,24 @@ export BENCHLAB_API_URL=http://localhost:8000/api/v1
 llm-bench experiment run experiments/examples/quickstart.yaml
 ```
 
-Use `--overwrite` to re-run items already executed with the same configuration;
-otherwise, equivalent items are skipped.
+Items that already **completed** with the same configuration (or are running right now in
+another experiment) are skipped; use `--overwrite` to run them again. When nothing is left to
+run, the command says why and exits with code 1 if it is because of mistakes in the file. Anything that failed, was cancelled or never ran counts as missing, so after
+fixing a failure you relaunch the same file and only those items run. When a run ends, the CLI
+lists everything that did not complete (provider / model / item and the error), and repeats the
+warnings shown when the experiment was created.
+
+To fetch the models before running (a slow connection, or a machine you will leave alone), use
+`llm-bench experiment download FILE [FILE ...]`. It needs no API: it downloads, into
+`BENCHLAB_MODELS_DIR`, what a run would download before starting a server (Hugging Face,
+GGUF and oMLX layouts), fetching a model shared by several files or launchers once. Models
+that Ollama pulls through its running server, and ids a server resolves by itself, are left
+for the run and listed as such. `${VAR}` references in options are read from the shell that
+runs the command. It is safe to repeat: complete models are not downloaded again.
+
+A catalogue never makes an experiment fail: a model that a launcher has no entry for, or a
+launcher name under `serve` that does not exist (a typo), is skipped with a warning in
+`experiment validate`, `create` and `run`, in the API log, and in the dashboard's monitoring page.
 
 The dashboard summary averages results with the highest `limit`; enable `Show all experiments with metadata` to see every configuration.
 
@@ -112,51 +153,15 @@ The dashboard summary averages results with the highest `limit`; enable `Show al
 llm-bench experiment run experiments/examples/quickstart.yaml --overwrite
 ```
 
-Use `uv tool install --editable .` while developing. The API must already be running; for a local API without Compose, run `uv sync --group api` followed by `uv run --group api uvicorn apps.api.app.main:app --reload`.
-
-### Docker Compose
-
-Start the API service and run the same CLI in its container:
-
-```bash
-docker compose up -d backend
-docker compose run --rm cli experiment run experiments/examples/quickstart.yaml
-```
-
-Managed FreeToken, vLLM, Ollama, and llama.cpp providers require Docker. FreeToken
-also requires Linux x86_64 and an NVIDIA GPU with the NVIDIA Container Toolkit;
-its image is built automatically on first use (on Macs use
-[FreeToken-metal](docs/providers.md#freetoken-metal)). Hugging Face runs
-locally through Transformers and does not start a provider container. For a fully
-external setup, use `openai_compatible` or Ollama with `manage: false`.
+Use `uv tool install --editable .` while developing. The API must already be running: `uv sync --group api` followed by `uv run --group api uvicorn apps.api.app.main:app --reload`. To use executables from a virtual environment (for example MLX packages in `.mlx-venv`), put its `bin` first in the API's `PATH`.
 
 ### macOS and Apple Silicon
 
-Macs use Apple's Metal GPU, not NVIDIA CUDA. Ollama uses Metal when it runs
-directly on macOS, but Docker Desktop containers normally run CPU-only. To use
-the Mac GPU, install Ollama on macOS, start it there, and configure the provider
-as externally managed:
-
-```yaml
-provider:
-  type: ollama
-  options:
-    manage: false
-    host: host.docker.internal  # backend in Docker Desktop
-    port: 11434
-```
-
-If the backend also runs natively on macOS, use `host: localhost` instead.
-The benchmark backend can remain in Docker; only the Ollama model server needs
-to run natively to access Metal.
-
-For mlx-lm, vllm-mlx, FreeToken-metal, and native llama.cpp with Metal, see the
-[native macOS agent setup](docs/providers.md#mlx-on-apple-silicon).
+Macs use Apple's Metal GPU, not NVIDIA CUDA, so run the servers natively: `ollama`, `llamacpp` (Metal), `mlx_lm`, `vllm_mlx`, `freetoken-metal`, `omlx` and `magnitude` all do. Docker Desktop containers cannot use the GPU, so the `-docker` variants are CPU-only there. There is no separate agent to start any more: the API launches the runtime itself. See [MLX on Apple Silicon](docs/providers.md#mlx-on-apple-silicon).
 
 Compatible local providers share the model cache under `models/`. See
-[shared model storage and preparation](docs/providers.md#shared-model-storage-and-preparation)
+[models and downloads](docs/providers.md#models-and-downloads)
 for download behavior and format limitations.
-
 
 ## Comparing model variants fairly
 
@@ -168,7 +173,7 @@ An experiment can evaluate benchmark quality, measure serving performance under 
 
 The framework records benchmark scores, execution duration, and load-test metrics such as latency and throughput. A model identifier alone is not always enough to describe a variant, so put the exact Hugging Face revision, Ollama tag, or GGUF filename in the experiment and retain the YAML with the result.
 
-See [providers and experiment definitions](docs/providers.md) for concrete vLLM, Ollama, llama.cpp, and remote-API examples.
+See [providers and experiment definitions](docs/providers.md) for concrete vLLM, Ollama, llama.cpp, oMLX, Magnitude, and remote-API examples.
 
 
 ### Benchmarks
@@ -176,7 +181,7 @@ See [providers and experiment definitions](docs/providers.md) for concrete vLLM,
 Benchmark availability comes directly from the installed `lm-evaluation-harness` version, so it can include its full task registry and custom tasks. Get the exact list available in your deployment with:
 
 ```bash
-docker compose run --rm cli benchmarks list
+uv run llm-bench benchmarks list
 ```
 
 The bundled common-task catalogue, with a short description of each task, is in [supported benchmarks](docs/benchmarks.md). It is intentionally separate from the version-specific list returned by the command above.
@@ -221,7 +226,7 @@ Web dashboard or `bench` CLI
               v
         FastAPI application
               |
-              +-- starts/reuses a provider (vLLM, Ollama, llama.cpp, remote API)
+              +-- downloads the models, then launches/reuses a server (a command)
               +-- schedules one job per provider × model × benchmark
               +-- runs lm-evaluation-harness
               `-- stores results and logs
@@ -240,13 +245,13 @@ Web dashboard or `bench` CLI
               v
         FastAPI application
               |
-              +-- starts/reuses a provider
+              +-- launches/reuses a server and measures its process tree
               +-- schedules one job per provider × model × concurrency level
               +-- sends concurrent streaming chat-completion requests
               `-- stores load-test results and logs
 ```
 
-Provider containers are created on demand by the API, not declared as permanent Compose services. They are stopped after an experiment unless `keep_alive: true` is set. A failed model, benchmark, or load-test job does not stop the remaining jobs.
+Servers are launched on demand by the API and always stopped when their experiment ends (or when it is cancelled, or the API shuts down). A failed model, benchmark, or load-test job does not stop the remaining jobs.
 
 For the lifecycle, concurrency rules, and the distinction between the application backend and a model-serving backend, read [architecture](docs/architecture.md).
 
@@ -255,16 +260,16 @@ For the lifecycle, concurrency rules, and the distinction between the applicatio
 ```text
 apps/                 Things a person uses
   api/                FastAPI API and experiment workflow
-  cli/                `bench` command-line client
+  cli/                `llm-bench` command-line client
   web/                React dashboard
 core/                 Provider-independent execution
   runner/             lm-evaluation-harness invocation and result parsing
   scheduler/          Job ordering, parallelism, and failure isolation
 infrastructure/       Adapters and operational assets
-  providers/          vLLM, Ollama, llama.cpp, OpenAI-compatible adapters
+  launchers/          One YAML per server: the command that serves a model
+  providers/          Launcher provider, downloads, process/Docker runtime, adapters
   storage/            Pluggable JSON/SQLite persistence and shared data models
-  configs/            Provider option templates
-  docker/             Dockerfiles and nginx configuration
+  docker/             Web dashboard image, nginx config, bundled FreeToken Dockerfile
   templates/          Experiment template
 experiments/          Example definitions and persisted experiment records
 docs/                 Markdown documentation
@@ -277,7 +282,7 @@ results/              Persisted results
   benchmarks/         Persisted benchmark results
   load_testing/       Persisted load-test results
 logs/                 Per-job logs
-tests/                Scheduler and experiment regression tests
+tests/                Launcher, download, scheduler and experiment regression tests
 ```
 
 ## Everyday commands
@@ -325,7 +330,7 @@ logs/<experiment>/<job>.log           lm-evaluation-harness output
 ```
 
 To store experiment state plus benchmark and load-testing results in one local
-SQLite file, start the backend with:
+SQLite file, start the API with:
 
 ```bash
 export BENCHLAB_PERSISTENCE=sqlite
@@ -333,16 +338,14 @@ export BENCHLAB_PERSISTENCE=sqlite
 export BENCHLAB_SQLITE_PATH=/data/benchlab.db
 ```
 
-With Docker Compose, exporting `BENCHLAB_PERSISTENCE=sqlite` before `docker
-compose up` selects the same backend; the database is then persisted in the
-host `results/` directory.
-
 The REST API, CLI, and web interface use the same persistence contract, so no
 interface changes are needed. JSON remains the default and is not migrated or
 deleted automatically when SQLite is selected; this makes rollback safe. Path
 overrides also include `BENCHLAB_EXPERIMENTS_DIR`, `BENCHLAB_RESULTS_DIR`, and
-`BENCHLAB_LOGS_DIR`. Docker Compose sets these paths for the containers.
-Provider option templates live in [`infrastructure/configs/providers/`](infrastructure/configs/providers/).
+`BENCHLAB_LOGS_DIR`. Downloaded models go to `BENCHLAB_MODELS_DIR` (default `models/`).
+Experiments saved by an older version, with `type:` instead of `launcher_template:`, no
+longer load and are skipped; rewrite their YAML to run them again. Their results are kept.
+Launcher templates live in [`infrastructure/launchers/`](infrastructure/launchers/).
 
 ## Further reading
 

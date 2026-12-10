@@ -1,0 +1,19 @@
+name: llamacpp-local-smoke
+description: "llama.cpp load test run directly on this machine (Metal on Apple Silicon)."
+providers:
+  - launcher_template: llamacpp
+    options:
+      gpu_layers: 999
+models:
+  # A GGUF reference downloaded for you ("org/repo:QUANT"), or an absolute path to a file.
+  - name: qwen2.5-0.5b
+    serve:
+      llamacpp: Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M
+benchmarks: []
+load_testing:
+  concurrent_users: [1, 2]
+  modes:
+    - name: load
+      input: "Explain what an LLM is in a short paragraph."
+  max_output_tokens: 64
+  requests_per_user: 1

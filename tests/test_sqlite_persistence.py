@@ -40,7 +40,7 @@ def test_sqlite_store_preserves_repository_behaviour(tmp_path):
 def test_sqlite_store_persists_experiments_and_load_tests(tmp_path):
     store = SQLiteStore(tmp_path / "benchlab.db")
     record = ExperimentRecord(
-        definition=ExperimentDefinition(name="database run", provider=ProviderSpec(type="ollama"), models=["m"])
+        definition=ExperimentDefinition(name="database run", providers=[ProviderSpec(launcher_template="ollama")], models=["m"])
     )
     store.save(record)
     assert store.get(record.id) == record

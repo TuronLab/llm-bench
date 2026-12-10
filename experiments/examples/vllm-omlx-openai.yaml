@@ -1,0 +1,43 @@
+# One experiment, three kinds of server: vLLM (Linux + NVIDIA GPU), oMLX (Apple Silicon) and a
+# hosted OpenAI-compatible API. Everything the orchestrator starts runs on the machine that
+# runs the API, so on any one machine the launchers whose requirements are missing fail only
+# their own jobs (the others still run). To keep each machine clean, copy the file and keep
+# only the providers and models that machine can serve.
+#
+# `serve` is the catalogue: for each model it says what each launcher serves it as (the key is
+# the launcher template's name, not the provider's alias), and a launcher with no entry skips
+# that model, with a warning. The hosted model below is listed only under `openai_compatible`,
+# so vLLM and oMLX never try to start it; the warnings you will see for that are expected.
+#
+# The key is read from the API's environment when the experiment runs and is never stored:
+#   export OPENAI_API_KEY=sk-...
+name: vllm-omlx-openai
+description: "Qwen3 8B on vLLM and oMLX, plus a hosted model, in one run."
+
+providers:
+  - launcher_template: vllm                # downloads the model, starts `vllm serve` per model
+  - launcher_template: omlx                # starts oMLX in its own isolated data directory
+  - launcher_template: openai_compatible   # nothing is started: the tests hit the endpoint
+    name: openai
+    options:
+      endpoint: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      api_key: ${OPENAI_API_KEY}
+
+models:
+  - name: qwen3-8b
+    serve:
+      vllm: Qwen/Qwen3-8B
+      omlx: mlx-community/Qwen3-8B-4bit
+  - name: gpt-4o-mini
+    serve:
+      openai_compatible: gpt-4o-mini
+
+benchmarks: []
+
+load_testing:
+  concurrent_users: [1, 2]
+  modes:
+    - name: load
+      input: "Explain what an LLM is in a short paragraph."
+  max_output_tokens: 64
+  requests_per_user: 1

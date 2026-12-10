@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from infrastructure.providers.base import ModelInfo, Provider, ProviderStatus
+from infrastructure.providers.base import ModelInfo, Provider, ProviderStatus, join_model_args
 
 
 class HuggingFaceProvider(Provider):
@@ -34,4 +34,4 @@ class HuggingFaceProvider(Provider):
         for key in ("device", "dtype", "batch_size", "trust_remote_code", "revision"):
             if key in opts:
                 args[key] = opts[key]
-        return ",".join(f"{key}={value}" for key, value in args.items())
+        return join_model_args(args)

@@ -82,35 +82,187 @@ in the experiment design.
 
 ## Server concurrency and prefix cache
 
-Three environment variables, read by the backend (and passed to `docker compose`
-from `.env`), configure every managed provider the same way. Set them before
-starting the backend:
+Four environment variables, read by the API process (for example from `.env`
+with `uvicorn --env-file .env`), configure every launched server the same way.
+Set them before starting the API:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `MAX_CONCURRENT_USERS` | unset | Requests the server decodes at once. Set it to at least the highest `concurrent_users` value; otherwise the runtime's own default applies and the extra users queue. When set it overrides `max_running_requests`. |
 | `MAX_CONTEXT_LENGTH` | unset | Tokens (prompt plus output) each user can use. Unset leaves each runtime's own default; servers that size the KV cache from free memory (llama.cpp with `--fit`, FreeToken) then serve users in batches if they do not all fit, which is what the test measures. Pin it to make that limit explicit. It overrides `context_length` and `max_seq_len_override`. |
-| `ENABLE_PREFIX_CACHE` | `false` | Every user sends the same prompt, so a prefix cache would let nearly all requests skip prefill. It is off unless set to `true`. |
+| `ENABLE_PREFIX_CACHE` | `false` | Every user sends the same prompt, so a prefix cache would let nearly all requests skip prefill and the test would measure the cache instead of the server. **Every launcher starts with its cache off**, and `true` is refused (HTTP 422) for any experiment with a `load_testing` section; it only applies to benchmarks without load testing. |
+| `MAX_MEMORY` | unset | Memory each launched server may use, in GB (`16`, `16GB`) or as a share of the device (`50%`). See [memory limit](#memory-limit). Unset leaves every server uncapped. It overrides the `memory_limit` option. |
 
 | Provider | `MAX_CONCURRENT_USERS` | `MAX_CONTEXT_LENGTH` | Prefix cache disabled with |
 | --- | --- | --- | --- |
-| `llamacpp`, `metal-llamacpp` | `-np N -kvu` | `--ctx-size` = context × `N`, so each user keeps its context | `--no-cache-prompt -cram 0` |
-| `vllm` | `--max-num-seqs N` | `--max-model-len` | `--no-enable-prefix-caching` |
-| `freetoken` | `--max-running-requests N` | `--max-seq-len-override` | `--cache-type naive` |
+| `llamacpp`, `llamacpp-docker` | `-np N -kvu` | `--ctx-size` = context × `N`, so each user keeps its context | `--no-cache-prompt -cram 0` |
+| `vllm`, `vllm-docker` | `--max-num-seqs N` | `--max-model-len` | `--no-enable-prefix-caching` |
+| `freetoken`, `freetoken-docker` | `--max-running-requests N` | `--max-seq-len-override` | `--cache-type naive` |
 | `freetoken-metal` | `--max-running-requests N` | `--num-token` = context × `N` | No flag is documented, so it cannot be controlled |
 | `vllm_mlx` | `--continuous-batching` and `N` for `--max-num-seqs`, `--prefill-batch-size`, `--completion-batch-size` | None: `--max-kv-size` silently evicts the start of long prompts, so it is not used | `--disable-prefix-cache` |
 | `mlx_lm` | `--decode-concurrency N` | None | `--prompt-cache-size 1`; it cannot be fully disabled, so prefill may be optimistic |
+| `omlx` | `--max-concurrent-requests N` | No flag; its default `max_context_window` is 32,768 (see [oMLX](providers.md#omlx)) | `--no-cache` (its paged SSD cache, on by default) |
+| `magnitude` | No flag is documented | No flag is documented | No flag is documented |
+| `ollama`, `ollama-docker` | Not set by the launcher | Not set by the launcher | Ollama has no setting for it; recorded as `not configurable` |
+| `openai_compatible` | A remote endpoint is not ours to configure | Not ours to configure | Not ours to configure; recorded as `not configurable` |
 
-`ollama`, `openai_compatible` and `huggingface` are not affected. Flags in
-`extra_args` are appended last and still win. `ENABLE_PREFIX_CACHE=true` passes
-the enabling flag where one exists, and leaves the runtime default otherwise
-(hybrid models may need the cache, for example vLLM with `--mamba-cache-mode
-align`; pass such flags through `extra_args`).
+### The prefix cache is off by default
+
+A load test sends the same prompt from every virtual user. A server that keeps
+the key/value cache of a prompt it has already seen answers the later requests
+without recomputing it, which makes time to first token and throughput look far
+better than a real workload would. So `ENABLE_PREFIX_CACHE` defaults to `false`
+and every launcher turns its cache off with the flag in the table. Two things
+are worth knowing:
+
+- **It is recorded, not assumed.** Each result stores `prefix_cache` as
+  `disabled`, `enabled`, `minimized (1 entry; cannot be fully disabled)` (mlx-lm)
+  or `not configurable (no flag documented)` (`freetoken-metal`, `magnitude`,
+  `ollama`, `ollama-docker`, `openai_compatible`).
+  Results with different values are separate rows, and a `not configurable` row
+  must not be compared against a `disabled` one as if they were the same test.
+- **Some servers cannot be switched.** `magnitude` and `freetoken-metal` document no
+  flag, mlx-lm keeps one entry at minimum, Ollama (which reuses the cached
+  prefix of a conversation slot) has no setting either, and a remote endpoint is
+  not started by this tool at all. Treat their numbers as an upper bound on how
+  well a repeated prompt performs.
+
+The tests of this repository assert the default: every launcher that has a cache
+switch carries its off flag, every one that has none is recorded as
+`not configurable`, and no managed runtime is ever recorded with its cache
+`enabled` in a load test.
+
+`huggingface` runs inside the harness and is not affected by these variables.
+
+### What an experiment may not change in a load test
+
+`extra_args` are appended to the server command last, so a flag there would win
+over everything the launcher set. When the experiment has a `load_testing`
+section, an `extra_args` entry that would compromise the measurement is
+**refused** when the experiment is created (also when it comes from a `${VAR}`):
+
+- re-enabling a prompt or prefix cache (`--enable-prefix-caching`,
+  `--prompt-cache-size`, `--cache-reuse`, `--ssd-cache-dir`, `-cram`, ...),
+- speculative decoding and prompt lookup (`--speculative-config`,
+  `--draft-model`, `--ngram-prompt-lookup-max`, `--lookup-cache-static`, ...),
+- pinning concurrency or context against `MAX_CONCURRENT_USERS` /
+  `MAX_CONTEXT_LENGTH` (`--max-num-seqs`, `--parallel`, `--ctx-size`,
+  `--max-model-len`, ...), and
+- setting the memory cap behind the back of `MAX_MEMORY`
+  (`--gpu-memory-utilization`, `--memory-guard-gb`, ...).
+
+The list is the one in `LOAD_TEST_FORBIDDEN_FLAGS`
+([`serving.py`](../infrastructure/serving.py)); `--max_model_len` is treated as
+`--max-model-len`, since argparse-based servers accept both. The checks are made
+when the experiment is created **and again when it runs**, because the
+environment they read (`ENABLE_PREFIX_CACHE`, a `${VAR}` inside `extra_args`)
+can change in between; a run that would break them fails its jobs with the
+reason. The list can only name the flags that are known: abbreviations such as
+`--enable-prefix-cach`, config files and `VLLM_*` / `LLAMA_ARG_*` environment
+variables are not caught, so the recorded `prefix_cache` and `memory_limit`
+values remain the thing to check. KV-cache
+*quantization* flags are allowed: they change how much memory the cache takes,
+not whether a repeated prompt is answered from it.
 
 The effective values are stored with every result and appear in the
 **Metadata** column of the load-testing table as `max_concurrent_users`,
 `max_context_length` and `prefix_cache`, so a queued or cache-assisted run is never mistaken for a
-clean one. Results with different values are shown as separate rows.
+clean one. Results with different values are shown as separate rows. A setting a
+server cannot be given is stored as "not configurable", never as a
+value that was not applied.
+
+## Memory limit
+
+`MAX_MEMORY` (or the `memory_limit` option of a provider) caps the memory a
+launched server may use, with one argument for every launcher: a number of GB
+(`16`, `16GB`) or a percentage of the device (`50%`). It makes providers
+comparable on the same budget and lets a big machine simulate a smaller one.
+Unset, every server uses whatever it needs.
+
+What "the device" is depends on what the runtime allocates: GPU runtimes are
+capped against GPU memory, CPU and unified-memory runtimes against RAM.
+
+| Launcher | How the cap is applied | Capped |
+| --- | --- | --- |
+| `vllm`, `vllm-docker` | `--gpu-memory-utilization` = the share of the GPU's memory (`nvidia-smi`) | GPU memory |
+| `vllm_mlx` | `--gpu-memory-utilization` = the share of the unified memory | Metal allocation |
+| `omlx` | `--memory-guard-gb`, oMLX's own process ceiling | Process memory |
+| `llamacpp-docker`, `ollama-docker` | `docker --memory` and `--memory-swap` set to the same value, a hard cap without swap | Container RAM |
+| `llamacpp` | `llama-server` has no memory limit flag (`llamacpp-docker` enforces one) | Not capped |
+| `ollama` | `ollama serve` has no memory limit setting (`ollama-docker` enforces one) | Not capped |
+| `mlx_lm` | `mlx_lm.server` does not expose MLX's memory limit | Not capped |
+| `freetoken`, `freetoken-metal` | `ft` / `ftm` document no memory limit flag | Not capped |
+| `freetoken-docker` | Same, and Docker's `--memory` would only cap host RAM, not the GPU's | Not capped |
+| `magnitude` | It manages its own memory and has no limit flag | Not capped |
+| `openai_compatible` | A remote endpoint's memory cannot be capped from here | Not capped |
+| `huggingface` | Runs inside the harness process, which is not a server to cap | Not capped |
+
+A launcher that **cannot** be capped is not silently run as if it had been: the
+limit is ignored with a warning that says why (in the CLI `validate` output, in
+the API response and dashboard, and in the log), and its results record
+`memory_limit: not configurable: <reason> (ignored)`. Such a row ran without a
+cap, so it is not comparable with the capped ones. A value that cannot be
+satisfied (more GB than the device has, a share too small to round to anything,
+or a percentage of a device whose size is unknown) fails the provider with that
+explanation instead of starting. `MAX_MEMORY=50` means 50 GB, not 50%: on a 36 GB
+machine it is refused instead of being recorded as a cap that caps nothing. Every
+result records the applied cap, or `none`, in its metadata.
+
+For `vllm` the cap replaces the `gpu_memory_utilization` option: setting
+`memory_limit` next to it is rejected, and `MAX_MEMORY` from the environment
+overrides it with a warning; the `*-docker` caps are Docker flags placed before the image
+name, so `extra_args` (which come after it) cannot override them, and the
+runtimes' own memory flags are refused in load tests (see above).
+
+Two ideas this does not implement: a software watchdog that kills a server which
+exceeds a cap it cannot enforce, and a unique nonce in every request prompt to
+defeat caches that have no switch (Ollama, Magnitude, FreeToken-metal).
+
+## RAM and VRAM columns
+
+The memory columns of the dashboard table show **gigabytes**, not percentages
+(1 GB = 2^30 bytes, the same unit as `MAX_MEMORY`), each with a `+` expander for
+peak and p95:
+
+- **RAM** is the memory of the server's own processes (or its container).
+- **VRAM** is the memory the server holds on a dedicated GPU (NVIDIA). It is a
+  separate column only when at least one result has a value; with no dedicated
+  GPU (a Mac, a CPU-only run) the column is not shown.
+- On unified-memory systems (Apple Silicon, DGX Spark) RAM and GPU memory are
+  the same pool, so there is one column whose header reads **RAM GPU** (the two
+  words stacked). If a
+  table mixes unified and non-unified systems, the header stays *RAM* and each
+  unified value is marked *(RAM+GPU)*.
+
+## CPU and GPU consumption
+
+Besides memory, every concurrency level records how much CPU and GPU the server
+used, so the groups of users can be compared, not just the totals.
+
+- `cpu_mean_percent`, `cpu_peak_percent`, `cpu_p95_percent` (and `cpu_source`):
+  CPU of the model server's own processes (the launched process tree, or the
+  container's processes), as a percentage of one core: 100% is one core fully
+  busy and 400% is four. The mean is the CPU time used divided by the time that
+  passed during that level, computed from the growth of the processes' CPU-time
+  counters (macOS `proc_pid_rusage`, Linux `/proc/<pid>/stat`, Docker
+  `docker top`). Peak and p95 are taken over windows of at least one second
+  rather than single 0.25 s samples, which mostly show sampling jitter; for
+  Docker, whose process list only counts whole seconds, the window is three
+  seconds. A process that starts during the level counts all the CPU it used, and
+  one that exits before the next sample is not counted. A level shorter than one
+  window (a tiny model answering in a second) has a single window, so its peak
+  and p95 equal its mean; raise `requests_per_user` to see them differ.
+- `gpu_utilization_mean_percent`, `gpu_utilization_peak_percent`,
+  `gpu_utilization_p95_percent` (and `gpu_utilization_source`): how busy the GPU
+  was, 0-100%. It is a **device** reading (Apple `ioreg` *Device Utilization*,
+  NVIDIA `nvidia-smi`): neither attributes load to a process, so anything else
+  using the GPU counts too. It is reported only when the server can be what
+  loads it: always for native servers on a Mac; elsewhere only when the server
+  holds NVIDIA memory; never for Docker on a Mac, because the Linux VM that
+  runs Docker there cannot reach the Metal GPU. Otherwise it is empty (`N/A`).
+
+They appear as the *CPU avg* and *GPU load avg* columns of each concurrency
+level of the dashboard table, with `+` expanders for peak and p95.
 
 ## How requests are made
 
@@ -221,7 +373,7 @@ values of `concurrent_users` can also be limited by client threads, operating
 system file descriptors, HTTP connections, provider queues, memory, or request
 timeouts.
 
-With the default backend, results are stored as JSON under `results/load_testing/`, with one file per
+With the default persistence, results are stored as JSON under `results/load_testing/`, with one file per
 model. Benchmark results use the separate `results/benchmarks/` directory. With
 `BENCHLAB_PERSISTENCE=sqlite`, both result types and experiment state are stored
 in `results/benchlab.db` (or `BENCHLAB_SQLITE_PATH`).

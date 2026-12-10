@@ -12,6 +12,7 @@ from __future__ import annotations
 import httpx
 
 from infrastructure.providers.base import ModelInfo, Provider, ProviderError, ProviderStatus
+from infrastructure.serving import serving_metadata
 
 
 class OpenAICompatibleProvider(Provider):
@@ -29,6 +30,8 @@ class OpenAICompatibleProvider(Provider):
         if "endpoint" not in opts:
             raise ProviderError("OpenAI-compatible provider requires 'endpoint' in options")
         self._endpoint = opts["endpoint"].rstrip("/")
+        # A remote service's caches and limits are its own: the result says so.
+        self.serving_info = serving_metadata("remote", None, False)
 
     def start(self) -> None:
         # Remote services are always-on; just verify reachability.

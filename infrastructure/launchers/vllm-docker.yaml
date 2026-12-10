@@ -1,0 +1,35 @@
+# vLLM in a container. Needs Docker and, for GPUs, the NVIDIA Container Toolkit.
+# For a CPU-only container set gpus: null and target_device: cpu.
+name: vllm-docker
+description: vLLM OpenAI-compatible server in a Docker container.
+command: >-
+  docker run --rm --name {container_name} -p 127.0.0.1:{port}:8000 --gpus {gpus}
+  --shm-size {shm_size}
+  -v {hf_cache}:/root/.cache/huggingface {model_mount}
+  -e VLLM_TARGET_DEVICE -e HUGGING_FACE_HUB_TOKEN
+  {image}
+  --model {container_model} --served-model-name {model}
+  --host 0.0.0.0 --port 8000
+  --tensor-parallel-size {tensor_parallel_size}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --dtype {dtype}
+  --revision {revision}
+  {serving_flags}
+env:
+  VLLM_TARGET_DEVICE: "{target_device}"
+  HUGGING_FACE_HUB_TOKEN: "{hf_token}"
+serving: vllm
+memory_limit: vllm          # MAX_MEMORY becomes --gpu-memory-utilization, a fraction of the GPU memory
+download: huggingface
+requires: [docker]
+install_hint: "Install Docker (https://docs.docker.com/get-docker/) and start it"
+options:
+  image: vllm/vllm-openai:latest
+  gpus: all          # --gpus value; null runs without GPUs
+  shm_size: 1g
+  tensor_parallel_size: 1
+  gpu_memory_utilization: 0.9
+  dtype: auto
+  revision: null
+  target_device: null
+  hf_token: null

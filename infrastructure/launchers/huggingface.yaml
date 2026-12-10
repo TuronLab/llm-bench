@@ -1,0 +1,12 @@
+# Local Transformers model evaluated in-process by lm-evaluation-harness
+# (its `hf` backend). No server is started, so it cannot be load-tested.
+name: huggingface
+kind: harness
+description: Transformers model run inside lm-evaluation-harness.
+download: huggingface
+options:
+  device: cpu       # mps on Apple Silicon, cuda on NVIDIA
+  dtype: auto
+  batch_size: auto
+  trust_remote_code: false
+  revision: null

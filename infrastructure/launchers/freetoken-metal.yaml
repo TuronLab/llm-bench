@@ -1,0 +1,20 @@
+# FreeToken-metal (`ftm`) on Apple Silicon, macOS 15+. It only serves local
+# checkpoint directories, so a Hugging Face id is downloaded into the shared
+# cache first and its snapshot directory is served.
+name: freetoken-metal
+description: FreeToken-metal server, one MLX checkpoint per process.
+command: >-
+  ftm serve --model {snapshot_dir} --served-model-name {model}
+  --host {host} --port {port}
+  {serving_flags}
+env:
+  HF_HUB_CACHE: "{hf_cache}/hub"
+  FTMETAL_API_KEY: null   # a key in the environment would make ftm reject our requests
+serving: freetoken-metal
+memory_limit_unsupported: "ftm serve documents no memory limit flag"
+download: huggingface
+requires: [ftm]
+install_hint: "uv tool install --python 3.13 freetoken-metal"
+version_command: ftm --version
+options:
+  hf_token: null

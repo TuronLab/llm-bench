@@ -1,0 +1,21 @@
+# llama.cpp's llama-server run directly on this machine. On Apple Silicon a
+# normal build uses Metal; --n-gpu-layers 999 offloads every layer.
+# Models are GGUF: an absolute path, or org/repo:QUANT (downloaded for you).
+name: llamacpp
+description: llama.cpp OpenAI-compatible server, one GGUF model per process.
+command: >-
+  llama-server --model {model_path} --alias {model}
+  --host {host} --port {port}
+  --n-gpu-layers {gpu_layers}
+  --threads {threads}
+  {serving_flags}
+serving: llamacpp
+memory_limit_unsupported: "llama-server has no memory limit flag (llamacpp-docker enforces one with Docker's --memory)"
+download: gguf
+requires: [llama-server]
+install_hint: "brew install llama.cpp (or build https://github.com/ggml-org/llama.cpp)"
+version_command: llama-server --version
+options:
+  gpu_layers: 999
+  threads: null
+  context_length: 4096   # tokens per user; overridden by MAX_CONTEXT_LENGTH

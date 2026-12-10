@@ -1,17 +1,20 @@
-# Quickstart example: benchmark two small Ollama models on two generation tasks.
-# Run with:
-#   docker compose run --rm cli experiment run experiments/examples/quickstart.yaml
+# Quickstart: benchmark two small Ollama models on two generation tasks.
+#
+# Everything runs on this machine. The framework starts `ollama serve` itself
+# (so `ollama` must be on your PATH), pulls the models it is missing, runs the
+# benchmarks and stops it again. Start the API once, then run:
+#   uv run --group api uvicorn apps.api.app.main:app
+#   uv run llm-bench experiment run experiments/examples/quickstart.yaml
+#
+# To run Ollama in a container instead, use `launcher_template: ollama-docker`.
 name: quickstart-ollama
 description: "Minimal example benchmarking small Ollama models on two quick generation tasks."
 
 providers:
-  - type: ollama
-    options:
-      manage: true
-      pull_models:
-        - llama3.2:1b
-        - qwen2.5:0.5b
+  - launcher_template: ollama
 
+# A plain name is served under that same name by every launcher. Ollama pulls
+# these tags automatically if they are not already in its model store.
 models:
   - llama3.2:1b
   - qwen2.5:0.5b

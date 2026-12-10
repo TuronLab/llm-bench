@@ -1,6 +1,6 @@
 name: mlx-smoke
 providers:
-  - type: mlx_lm  # or vllm_mlx
+  - launcher_template: mlx_lm  # or vllm_mlx
     # options:
     #   extra_args: ["--kv-bits", "4"]
     #   vision_models: [mlx-community/your-vision-model]  # vllm_mlx
