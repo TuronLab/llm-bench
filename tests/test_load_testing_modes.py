@@ -185,12 +185,12 @@ def test_result_metadata_omits_serving_settings_for_unmanaged_providers(fake_ser
     assert "max_concurrent_users" not in result.metadata["extra_conf"]
 
 
-def _run_load(fake_server):
+def _run_load(fake_server, users=1):
     provider = _FakeProvider(fake_server, vision_capable=True)
     config = LoadTestingConfig(
-        concurrent_users=[1], modes=[LoadTestingModeConfig(name="load", input="Hello")]
+        concurrent_users=[users], modes=[LoadTestingModeConfig(name="load", input="Hello")]
     )
-    return run_load_testing_test(provider, "fake-vision", config, 1, config.modes[0]).metrics
+    return run_load_testing_test(provider, "fake-vision", config, users, config.modes[0]).metrics
 
 
 @pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
@@ -337,3 +337,41 @@ def test_a_server_that_cannot_be_measured_leaves_cpu_and_gpu_empty(fake_server):
 
     assert result.metrics["cpu_mean_percent"] is None
     assert result.metrics["gpu_utilization_mean_percent"] is None
+
+
+def test_aggregate_perceived_speed_adds_up_users_generating_at_the_same_time(fake_server):
+    _FakeOpenAIHandler.events = (
+        {"choices": [{"delta": {"content": "first"}}]},
+        0.3,
+        {"choices": [{"delta": {"content": "last"}}]},
+        {"choices": [], "usage": {"completion_tokens": 30}},
+    )
+
+    metrics = _run_load(fake_server, users=2)
+
+    # Each user decodes 30 tokens in ~0.3 s (~100 tok/s); both overlap, so all 60 tokens
+    # arrive between the earliest first token and the latest end, about twice one user's speed.
+    assert metrics["perceived_tokens_per_second_aggregate"] > 1.5 * metrics["perceived_tokens_per_second_mean"]
+
+
+def test_aggregate_perceived_speed_leaves_out_the_wait_for_the_first_token(fake_server):
+    _FakeOpenAIHandler.events = (
+        0.3,
+        {"choices": [{"delta": {"content": "first"}}]},
+        0.1,
+        {"choices": [{"delta": {"content": "last"}}]},
+        {"choices": [], "usage": {"completion_tokens": 20}},
+    )
+
+    metrics = _run_load(fake_server)
+
+    # 20 tokens in ~0.1 s of generation (~200 tok/s); over the whole ~0.4 s it would be ~50.
+    assert metrics["perceived_tokens_per_second_aggregate"] > 2 * metrics["output_tokens_per_second"]
+
+
+def test_aggregate_perceived_speed_is_empty_when_nothing_was_generated(fake_server):
+    _FakeOpenAIHandler.events = ()
+
+    metrics = _run_load(fake_server)
+
+    assert metrics["perceived_tokens_per_second_aggregate"] is None

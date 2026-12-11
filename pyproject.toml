@@ -1,6 +1,6 @@
 [project]
 name = "llm-benchmarking-framework"
-version = "0.2.0"
+version = "0.2.1"
 description = "Framework for benchmarking LLMs across inference servers launched by YAML templates, using lm-evaluation-harness."
 requires-python = ">=3.11"
 authors = [{ name = "Pablo Turón" }]

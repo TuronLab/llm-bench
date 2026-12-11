@@ -292,9 +292,10 @@ The dashboard does not display CPU and GPU load; they are only recorded in the r
 
 The table has one row per concurrency level, grouped by model, then by provider run (same model, provider,
 mode and metadata); a thicker line separates provider runs and a double line separates models. Columns:
-*Concurrent users*, *TTFT (reasoning)* p50, *TTFT (perceived)* p50, *Latency p95*, *Perceived tok/s*,
-*Total output tok/s*, memory and *Errors* (failed/total). Memory shows the average; the `+` of each group
-adds the peak and p95. A unified-memory machine (any Mac, an NVIDIA Spark) gets one *RAM GPU* group; a
+*Concurrent users*, *TTFT (reasoning)* p50, *TTFT (perceived)* p50, *Perceived tok/s*,
+*E2E tok/s*, *Latency avg*, memory and *Errors* (failed/total). Columns with a `+` show their main
+figure and reveal more when clicked: *Perceived tok/s* adds *Aggregated perceived tok/s*, *Latency avg* adds p95, and
+each memory group (average) adds peak and p95. A unified-memory machine (any Mac, an NVIDIA Spark) gets one *RAM GPU* group; a
 machine with a dedicated GPU gets *RAM* and *VRAM*, and each row fills only the groups of its own machine.
 *TTFT (reasoning)* is left empty when it equals the perceived TTFT (no reasoning). A column whose values
 are all empty is not shown, and neither is its entry in the metric help. A trailing `*` on a throughput
@@ -304,8 +305,8 @@ are separate groups.
 
 *Export to Excel* downloads `load_testing_results.xlsx` with the same grouping (merged model, provider and
 metadata cells; a double line between models, a thick one between providers), one row per concurrency
-level, numeric values with the unit in the header (ms, tok/s, GB), and the memory groups always expanded
-(average, peak and p95).
+level, numeric values with the unit in the header (ms, tok/s, GB), and every `+` column always expanded
+(aggregated perceived tok/s, latency p95, memory peak and p95).
 
 ## How requests are made
 
@@ -399,6 +400,13 @@ level:
   request's output speed, measured from its first generated token (reasoning
   included) to the end of the stream.
 - `perceived_tokens_per_second_p50`: median of those per-request speeds.
+- `perceived_tokens_per_second_aggregate`: the output tokens of all successful
+  requests divided by the window from the earliest first generated token to the
+  latest end of stream. The wait before generation starts (queueing and prompt
+  processing up to the first token) is left out. With users generating in
+  parallel it approaches users × the per-request speed; with a server that
+  queues them it stays near one request's speed. `null` when no request
+  generated tokens; results stored before this metric existed do not have it.
 
 The aggregate throughput and perceived speed answer different questions:
 

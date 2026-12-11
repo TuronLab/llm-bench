@@ -171,6 +171,7 @@ def run_load_testing_test(
         "output_tokens_per_second": output_tokens / elapsed if elapsed else 0,
         "perceived_tokens_per_second_mean": _mean(perceived_rates),
         "perceived_tokens_per_second_p50": _percentile(perceived_rates, 50),
+        "perceived_tokens_per_second_aggregate": _aggregate_generation_rate(successful),
         "tokens_estimated": estimated_tokens,
         "errors": [sample["error"] for sample in samples if sample["error"]][:5],
     }
@@ -178,6 +179,22 @@ def run_load_testing_test(
         **result_kwargs,
         metrics=metrics,
     )
+
+
+def _aggregate_generation_rate(samples: list[dict[str, Any]]) -> float | None:
+    """Tokens of every request over the window from the first token received to the last one.
+
+    The wait before generation starts (queueing and prompt processing up to the earliest
+    first token) is left out, so it shows what the server decodes once it is generating.
+    """
+    generating = [sample for sample in samples if sample["first_token_at"] is not None]
+    if not generating:
+        return None
+    window = max(sample["finished_at"] for sample in generating) - min(
+        sample["first_token_at"] for sample in generating
+    )
+    tokens = sum(sample["output_tokens"] for sample in generating)
+    return tokens / window if window > 0 and tokens else None
 
 
 def _load_input(value: str) -> str:
@@ -248,6 +265,7 @@ def _incompatible_metrics(total_requests: int, reason: str) -> dict[str, Any]:
         "output_tokens_per_second": None,
         "perceived_tokens_per_second_mean": None,
         "perceived_tokens_per_second_p50": None,
+        "perceived_tokens_per_second_aggregate": None,
         "tokens_estimated": False,
         "errors": [f"Incompatible: {reason}"],
     }
@@ -334,6 +352,9 @@ def _stream_request(
             "latency_seconds": finished - started,
             "output_tokens": token_count,
             "perceived_tokens_per_second": token_count / generation_seconds if generation_seconds else None,
+            # Absolute monotonic times, to merge the requests' generation windows.
+            "first_token_at": first_token_at,
+            "finished_at": finished,
             "tokens_estimated": usage_tokens is None,
             "error": None,
         }
@@ -345,6 +366,8 @@ def _stream_request(
             "latency_seconds": time.monotonic() - started,
             "output_tokens": 0,
             "perceived_tokens_per_second": None,
+            "first_token_at": None,
+            "finished_at": None,
             "tokens_estimated": False,
             "error": str(exc),
         }

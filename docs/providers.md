@@ -710,7 +710,7 @@ memory is shown and what the dashboard columns mean is in
 [CPU and GPU consumption](load_testing.md#cpu-and-gpu-consumption). A file input (`file://`)
 must be a `.txt` or `.md` file, and a mode's `image` takes a `file://` PNG, JPEG, WebP or GIF.
 
-*Total output tok/s* is the total serving capacity across the concurrent request
+*E2E tok/s* is the total serving capacity across the concurrent request
 batch. *Perceived tok/s* is the mean generation speed of an
 individual response, measured from its first token until its final token. It is
 not calculated by simply dividing aggregate throughput by the number of users.
