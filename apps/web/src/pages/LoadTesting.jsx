@@ -1,11 +1,12 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client.js";
+import { exportLoadTestingXlsx } from "../lib/loadTestingExport.js";
+import { reasoningTtftSeconds } from "../lib/ttft.js";
 
 const formatSeconds = (value) => value === null || value === undefined ? "-" : `${(value * 1000).toFixed(0)} ms`;
 const formatRate = (value) => value === null || value === undefined ? "-" : `${value.toFixed(2)} tok/s`;
 const BYTES_PER_GB = 1024 ** 3; // the same GB as MAX_MEMORY
 const formatGigabytes = (value) => value === null || value === undefined ? "N/A" : `${(value / BYTES_PER_GB).toFixed(2)} GB`;
-const formatPercent = (value) => value === null || value === undefined ? "N/A" : `${value.toFixed(value < 10 ? 1 : 0)}%`;
 const shorten = (value) => value && value.length > 15 ? `${value.slice(0, 5)}...${value.slice(-10)}` : (value || "Not available");
 const formatMetadata = (value, prefix = "") => {
   if (value === null || value === undefined || value === "") return "";
@@ -15,38 +16,53 @@ const formatMetadata = (value, prefix = "") => {
   ).join("\n");
 };
 
-// What each concurrency level shows about the server's consumption. The first column
-// of a group is always visible; the "+" next to it reveals the others.
+// Memory consumed by the server, in GB. Only the average is always visible; the "+" next to
+// them reveals peak and p95.
 const bytesGroup = (prefix, label) => ({
-  head: { key: `${prefix}_mean_bytes`, label: `${label} avg` },
-  more: [["peak", "peak"], ["p95", "p95"], ["delta", "delta"]].map(([stat, text]) => ({ key: `${prefix}_${stat}_bytes`, label: `${label} ${text}` })),
-});
-const percentGroup = (prefix, label) => ({
-  head: { key: `${prefix}_mean_percent`, label: `${label} avg` },
-  more: [["peak", "peak"], ["p95", "p95"]].map(([stat, text]) => ({ key: `${prefix}_${stat}_percent`, label: `${label} ${text}` })),
+  heads: [["mean", "avg"]].map(([stat, text]) => ({ key: `${prefix}_${stat}_bytes`, label: `${label} ${text}` })),
+  more: [["peak", "peak"], ["p95", "p95"]].map(([stat, text]) => ({ key: `${prefix}_${stat}_bytes`, label: `${label} ${text}` })),
 });
 
-// RAM and VRAM in GB. A unified-memory machine has one pool that the GPU shares, so its
-// column is headed "RAM" over "GPU"; the VRAM columns only exist when some result has
-// dedicated GPU memory.
-function resourceGroups({ unified, hasVram }) {
+// How the spreadsheet export writes each group: unit in the header, raw value scaled to it.
+const MEMORY_UNITS = { unit: "GB", scale: 1 / BYTES_PER_GB, numFmt: "0.00" };
+const hasMemory = (metrics) => metrics?.memory_mean_bytes != null;
+const isUnifiedMemory = (metrics) => hasMemory(metrics) && metrics.memory_type === "Unified";
+const isSeparateRam = (metrics) => hasMemory(metrics) && metrics.memory_type !== "Unified";
+const hasVramFigures = (metrics) => metrics?.gpu_memory_mean_bytes != null;
+
+// A unified-memory machine (any Mac, an NVIDIA Spark) has one pool that the GPU shares, so it
+// gets a single column headed "RAM" over "GPU". A machine with a dedicated GPU gets a RAM
+// column and a VRAM column. Each group only exists when some result needs it, and a row only
+// fills the groups that describe its machine.
+function resourceGroups({ hasUnified, hasSeparateRam, hasVram }) {
+  const base = { format: formatGigabytes, source: "memory_source", ...MEMORY_UNITS };
   return [
-    { group: "memory", name: unified ? "RAM and GPU memory" : "RAM", format: formatGigabytes, source: "memory_source", ...bytesGroup("memory", unified ? "RAM GPU" : "RAM") },
-    ...(hasVram ? [{ group: "gpu", name: "VRAM", format: formatGigabytes, source: "memory_source", ...bytesGroup("gpu_memory", "VRAM") }] : []),
-    { group: "cpu", name: "CPU", format: formatPercent, source: "cpu_source", ...percentGroup("cpu", "CPU") },
-    { group: "gpuload", name: "GPU load", format: formatPercent, source: "gpu_utilization_source", ...percentGroup("gpu_utilization", "GPU load") },
+    ...(hasUnified ? [{ ...base, group: "unified", name: "RAM and GPU memory", applies: isUnifiedMemory, ...bytesGroup("memory", "RAM GPU") }] : []),
+    ...(hasSeparateRam ? [{ ...base, group: "memory", name: "RAM", applies: isSeparateRam, ...bytesGroup("memory", "RAM") }] : []),
+    ...(hasVram ? [{ ...base, group: "gpu", name: "VRAM", applies: hasVramFigures, ...bytesGroup("gpu_memory", "VRAM") }] : []),
   ];
 }
 
 function memoryLayout(results) {
-  const measured = results.map((result) => result.metrics).filter((metrics) => metrics?.memory_mean_bytes != null);
-  const unified = measured.length > 0 && measured.every((metrics) => metrics.memory_type === "Unified");
+  const metrics = results.map((result) => result.metrics);
   return {
-    unified,
-    mixed: !unified && measured.some((metrics) => metrics.memory_type === "Unified"),
-    hasVram: results.some((result) => result.metrics?.gpu_memory_mean_bytes != null),
+    hasUnified: metrics.some(isUnifiedMemory),
+    hasSeparateRam: metrics.some(isSeparateRam),
+    hasVram: metrics.some(hasVramFigures),
   };
 }
+
+const rateCell = (key) => (metrics) => <>{formatRate(metrics?.[key])}{metrics?.tokens_estimated ? "*" : ""}</>;
+// Columns before and after the memory ones. A column whose values are all empty is not shown.
+const LEADING_COLUMNS = [
+  { key: "ttft_reasoning_p50_seconds", label: "TTFT (reasoning) p50", value: reasoningTtftSeconds, cell: (metrics) => formatSeconds(reasoningTtftSeconds(metrics)) },
+  { key: "ttft_p50_seconds", label: "TTFT (perceived) p50", cell: (metrics) => formatSeconds(metrics?.ttft_p50_seconds) },
+  { key: "latency_p95_seconds", label: "Latency p95", cell: (metrics) => formatSeconds(metrics?.latency_p95_seconds) },
+  { key: "perceived_tokens_per_second_mean", label: "Perceived tok/s", cell: rateCell("perceived_tokens_per_second_mean") },
+  { key: "output_tokens_per_second", label: "Total output tok/s", cell: rateCell("output_tokens_per_second") },
+];
+const ERRORS_COLUMN = { key: "error_rate", valueKey: "requests", label: "Errors", cell: (metrics) => metrics ? `${metrics.failed_requests}/${metrics.requests}` : "-" };
+const measured = (results) => results.filter((result) => result.status !== "Incompatible");
 
 function Metadata({ value, indent = 0 }) {
   if (value === null || value === undefined || value === "") return null;
@@ -58,20 +74,30 @@ function Metadata({ value, indent = 0 }) {
   ));
 }
 
-function MetricHelp() {
+// The statistics of a memory group; peak and p95 are behind the "+" of the table header.
+function MemoryStats({ showMore }) {
+  return <ul className="metric-stats">
+    <li><strong>avg</strong>: mean of the samples taken during the level.</li>
+    {showMore && <li><strong>peak</strong> (+): highest sample.</li>}
+    {showMore && <li><strong>p95</strong> (+): 95th percentile, less sensitive than the peak to one spike.</li>}
+  </ul>;
+}
+
+// `visible` lists the metrics that have data (null shows them all); the others are left out.
+function MetricHelp({ visible = null }) {
+  const show = (id) => !visible || visible.has(id);
   return <details className="panel metric-help">
     <summary>What does each metric mean?</summary>
     <dl>
-      <dt>TTFT (reasoning) p50</dt><dd>Median time until the first generated token of any kind arrives, including reasoning tokens that the server streams separately from the answer (<code>reasoning_content</code> or <code>reasoning</code>). It measures how fast the server starts generating. Older results do not have it ("-").</dd>
-      <dt>TTFT (perceived) p50</dt><dd>Median time until the first visible answer token (<code>content</code>) arrives, which is when the user starts seeing text. For models that reason, it includes the thinking time when the server separates it, so it is larger than the reasoning TTFT; when reasoning is not separated (or the model does not reason) both are equal.</dd>
-      <dt>Latency p95</dt><dd>Total time until the response is complete at the 95th percentile. It helps identify slow requests under load.</dd>
-      <dt>Total output tok/s</dt><dd>Total output tokens per second across all requests at that concurrency level. It measures the effective serving capacity under load.</dd>
-      <dt>Perceived tok/s</dt><dd>Average tokens per second for each individual response, measured from the first generated token (reasoning included) to the last. Reasoning tokens count as output.</dd>
-      <dt>Errors</dt><dd>Failed requests relative to the total, displayed as failed/total.</dd>
-      <dt>RAM (RAM GPU) avg / peak / p95 / delta</dt><dd>Memory in GB (2<sup>30</sup> bytes, the same GB as <code>MAX_MEMORY</code>) attributed to the model server's processes: mean, maximum and p95 sampled during the test, and final minus initial usage. Docker templates sum the container's process RSS; native servers sum the launched process tree (macOS process footprint, Linux RSS). On a unified-memory machine (Apple silicon, or a provider with <code>memory_type: unified</code>) the GPU uses that same memory, so the column is headed <strong>RAM GPU</strong> and there is no separate VRAM figure.</dd>
-      <dt>VRAM avg / peak / p95 / delta</dt><dd>Dedicated GPU memory in GB held by those processes (NVIDIA, read per process). The columns only appear when at least one result has it, so they are absent for unified-memory machines and CPU-only runs.</dd>
-      <dt>CPU avg / peak / p95</dt><dd>CPU used by the model server's own processes (the launched process tree or the container's processes), as a percentage of one core: 100% is one core fully busy and 400% is four. The average is the CPU time used divided by the time that passed during that level; peak and p95 are taken over windows of at least one second, and longer for Docker, whose process list only counts whole seconds. Processes that exit mid-test are not counted.</dd>
-      <dt>GPU load avg / peak / p95</dt><dd>How busy the GPU was, in percent, read for the whole device (Apple <code>ioreg</code>, NVIDIA <code>nvidia-smi</code>); neither attributes load to a process, so other programs using the GPU are counted too. It is N/A unless the server can be using the GPU: it is measured always for native servers on a Mac, elsewhere only with NVIDIA memory held by the server, and never for Docker on a Mac, where the container cannot reach the GPU.</dd>
+      {show("ttft_reasoning_p50_seconds") && <><dt>TTFT (reasoning) p50</dt><dd>Median time until the first generated token of any kind arrives, including reasoning tokens that the server streams separately from the answer (<code>reasoning_content</code> or <code>reasoning</code>). It measures how fast the server starts generating. It is left empty ("-") when it equals the perceived TTFT, which means the model did not reason (or the server does not separate its reasoning), and the column disappears if that happens everywhere.</dd></>}
+      {show("ttft_p50_seconds") && <><dt>TTFT (perceived) p50</dt><dd>Median time until the first visible answer token (<code>content</code>) arrives, which is when the user starts seeing text. For models that reason, it includes the thinking time when the server separates it, so it is larger than the reasoning TTFT; when reasoning is not separated (or the model does not reason) both are equal.</dd></>}
+      {show("latency_p95_seconds") && <><dt>Latency p95</dt><dd>Total time until the response is complete at the 95th percentile. It helps identify slow requests under load.</dd></>}
+      {show("output_tokens_per_second") && <><dt>Total output tok/s</dt><dd>Server throughput: all tokens generated by all users, divided by the time the whole level took (from the first request sent to the last response finished). It grows with more users until the server saturates; with short answers, waiting and prompt processing take most of that time, so it can be below what one user perceives.</dd></>}
+      {show("perceived_tokens_per_second_mean") && <><dt>Perceived tok/s</dt><dd>Speed one user sees while text streams: the average, over the requests, of its tokens divided by the time between its first and last token (waiting before the first token is excluded; reasoning tokens count). It usually drops as users are added, because the server shares its capacity.</dd></>}
+      {show("error_rate") && <><dt>Errors</dt><dd>Failed requests relative to the total, displayed as failed/total.</dd></>}
+      {show("unified") && <><dt>RAM GPU</dt><dd>Server memory in GB (2<sup>30</sup> bytes) on unified-memory machines (any Mac, NVIDIA Spark), where the GPU shares the RAM.<MemoryStats showMore={show("more")} /></dd></>}
+      {show("memory") && <><dt>RAM</dt><dd>System RAM used by the server on machines with a dedicated GPU, and by Docker servers on a Mac. A row only fills the columns of its own machine; the others show "-".<MemoryStats showMore={show("more")} /></dd></>}
+      {show("gpu") && <><dt>VRAM</dt><dd>Dedicated GPU memory held by the server (NVIDIA).<MemoryStats showMore={show("more")} /></dd></>}
       <dt>memory_limit</dt><dd>Cap applied to the server (<code>MAX_MEMORY</code> or the <code>memory_limit</code> option) in GB or as a share of the device, so providers can be compared on the same budget. <em>not configurable: reason (ignored)</em> means the runtime cannot be capped and ran without a limit, so its row is not comparable with capped ones; "none" means no limit was asked for.</dd>
       <dt>max_concurrent_users</dt><dd>Requests the server was configured to decode at once (<code>MAX_CONCURRENT_USERS</code>). When it is below the row's concurrent users, the extra requests queued and the result measures that queueing; "provider default" means the runtime's own limit was used; "not configurable" means the server has no flag for it (Magnitude, Ollama, remote endpoints), so it may have queued users.</dd>
       <dt>max_context_length</dt><dd>Tokens (prompt plus output) each user could use (<code>MAX_CONTEXT_LENGTH</code>). "provider default" means the launcher passed no context flag, so the runtime sized its own and users may have been served in batches if they did not all fit (the llama.cpp launchers default to 4096 tokens per user and show that number); "not configurable" means the runtime has no safe context flag.</dd>
@@ -80,6 +106,45 @@ function MetricHelp() {
     </dl>
     <p className="metric-note">(*) indicates an estimated token count. Memory shows N/A when attribution is unavailable; sampling can miss short peaks.</p>
   </details>;
+}
+
+const TABLE_VIEWPORT_MARGIN = 12; // px kept free around the table
+const MIN_TABLE_HEIGHT = 240;
+const UNSORTED_KEYS = ["model", "provider"];
+const compareValues = (left, right, direction) => {
+  if (left === right) return 0;
+  if (left === null || left === undefined) return 1;
+  if (right === null || right === undefined) return -1;
+  const comparison = typeof left === "number" && typeof right === "number"
+    ? left - right
+    : String(left).localeCompare(String(right), undefined, { numeric: true, sensitivity: "base" });
+  return direction === "asc" ? comparison : -comparison;
+};
+
+// One config = one provider run (same model, provider, mode and metadata); it has one result per
+// concurrent-users level, which the table shows as one row each.
+function groupConfigs(results) {
+  const grouped = new Map();
+  results.forEach((result) => {
+    const mode = result.mode || "load";
+    const key = `${result.model}\u0000${result.provider}\u0000${mode}\u0000${JSON.stringify(result.metadata || {})}`;
+    if (!grouped.has(key)) grouped.set(key, { key, model: result.model, provider: result.provider, mode, metadata: result.metadata || {}, rows: [] });
+    grouped.get(key).rows.push(result);
+  });
+  return [...grouped.values()];
+}
+
+// Models stay together; within a model the providers are ordered, and within a provider the rows.
+function orderConfigs(configs, sort) {
+  const modelOrder = [...new Set(configs.map((config) => config.model))]
+    .sort((a, b) => compareValues(a, b, sort.key === "model" ? sort.direction : "asc"));
+  const rowKey = UNSORTED_KEYS.includes(sort.key) ? "concurrent_users" : sort.key.split(".").pop(); // "group.metric" ids -> metric
+  const rowValue = (result) => rowKey === "concurrent_users" ? result.concurrent_users : result.metrics?.[rowKey] ?? null;
+  const rowDirection = UNSORTED_KEYS.includes(sort.key) ? "asc" : sort.direction;
+  return modelOrder.flatMap((model) => configs
+    .filter((config) => config.model === model)
+    .sort((a, b) => compareValues(a.provider, b.provider, sort.key === "provider" ? sort.direction : "asc"))
+    .map((config) => ({ ...config, rows: [...config.rows].sort((a, b) => compareValues(rowValue(a), rowValue(b), rowDirection) || a.concurrent_users - b.concurrent_users) })));
 }
 
 export default function LoadTesting() {
@@ -92,109 +157,133 @@ export default function LoadTesting() {
     api.getLoadTestingResults().then(setData).catch((e) => setError(e.message));
   }, []);
 
-  const { concurrentUsers, layout, rows: unsortedRows } = useMemo(() => {
+  const { layout, configs: unorderedConfigs } = useMemo(() => {
     const results = data?.results || [];
-    const levels = [...new Set(results.map((result) => result.concurrent_users))].sort((a, b) => a - b);
-    const grouped = new Map();
-    results.forEach((result) => {
-      const signature = JSON.stringify(result.metadata || {});
-      const mode = result.mode || "load";
-      const key = `${result.model}\u0000${result.provider}\u0000${mode}\u0000${signature}`;
-      if (!grouped.has(key)) grouped.set(key, { model: result.model, provider: result.provider, mode, metadata: result.metadata || {}, values: {} });
-      grouped.get(key).values[result.concurrent_users] = result;
-    });
-    return {
-      concurrentUsers: levels,
-      layout: memoryLayout(results),
-      rows: [...grouped.values()].sort((a, b) => a.model.localeCompare(b.model) || a.provider.localeCompare(b.provider)),
-    };
+    return { layout: memoryLayout(results), configs: groupConfigs(results) };
   }, [data]);
   const groups = resourceGroups(layout);
+  const configs = useMemo(() => orderConfigs(unorderedConfigs, sort), [unorderedConfigs, sort]);
+
+  // The metadata cell spans every row of its config and is usually the tallest thing in the
+  // group, so each row gets an equal share of its height instead of letting the browser
+  // distribute the surplus unevenly.
+  const metadataRefs = useRef({});
+  const [rowHeights, setRowHeights] = useState({});
+  const measureRowHeights = useCallback(() => {
+    const next = {};
+    configs.forEach((config) => {
+      const content = metadataRefs.current[config.key];
+      if (!content) return;
+      const cellStyle = getComputedStyle(content.parentElement);
+      const padding = parseFloat(cellStyle.paddingTop) + parseFloat(cellStyle.paddingBottom);
+      next[config.key] = Math.ceil((content.getBoundingClientRect().height + padding) / config.rows.length);
+    });
+    setRowHeights((current) => {
+      const same = Object.keys(next).length === Object.keys(current).length && Object.entries(next).every(([key, value]) => current[key] === value);
+      return same ? current : next;
+    });
+  }, [configs]);
+  useLayoutEffect(measureRowHeights, [measureRowHeights, expanded, data]);
+  useEffect(() => {
+    window.addEventListener("resize", measureRowHeights);
+    return () => window.removeEventListener("resize", measureRowHeights);
+  }, [measureRowHeights]);
+
+  const results = useMemo(() => measured(data?.results || []), [data]);
+  const leadingColumns = LEADING_COLUMNS.filter(({ key, value }) => results.some((result) => (value ? value(result.metrics) : result.metrics?.[key]) != null));
+  const showErrors = results.some((result) => result.metrics?.requests != null);
+  const hasMemoryValue = (memoryGroup, key) => results.some((result) => memoryGroup.applies(result.metrics) && result.metrics[key] != null);
+  const visibleHelp = useMemo(() => new Set([
+    ...leadingColumns.map(({ key }) => key),
+    ...(showErrors ? ["error_rate"] : []),
+    ...groups.filter((memoryGroup) => hasMemoryValue(memoryGroup, memoryGroup.heads[0].key)).map(({ group }) => group),
+    ...(groups.some((memoryGroup) => memoryGroup.more.some(({ key }) => hasMemoryValue(memoryGroup, key))) ? ["more"] : []),
+  ]), [results, groups]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The table scrolls inside the viewport: its height is whatever fits between its top edge and
+  // the bottom of the window, so the horizontal scrollbar is always in view while the table is.
+  const tableRef = useRef(null);
+  const [tableMaxHeight, setTableMaxHeight] = useState(null);
+  const fitTable = useCallback(() => {
+    if (!tableRef.current) return;
+    const top = Math.max(tableRef.current.getBoundingClientRect().top, TABLE_VIEWPORT_MARGIN);
+    setTableMaxHeight(Math.max(MIN_TABLE_HEIGHT, Math.floor(window.innerHeight - top - TABLE_VIEWPORT_MARGIN)));
+  }, []);
+  useLayoutEffect(fitTable, [fitTable, data]);
+  useEffect(() => {
+    window.addEventListener("scroll", fitTable, { passive: true });
+    window.addEventListener("resize", fitTable);
+    return () => { window.removeEventListener("scroll", fitTable); window.removeEventListener("resize", fitTable); };
+  }, [fitTable]);
 
   const toggleSort = (key) => setSort((current) => ({
     key,
     direction: current.key === key && current.direction === "asc" ? "desc" : "asc",
   }));
-  const toggleMemory = (level, group) => {
-    const isExpanded = !!expanded[level]?.[group];
-    setExpanded((current) => ({
-      ...current,
-      [level]: { ...current[level], [group]: !isExpanded },
-    }));
-    const { head, more } = groups.find((item) => item.group === group);
-    if (isExpanded && more.some(({ key }) => sort.key === `${level}:${key}`)) {
-      setSort({ key: `${level}:${head.key}`, direction: "asc" });
-    }
+  const toggleMemory = (group) => {
+    const isExpanded = !!expanded[group];
+    setExpanded((current) => ({ ...current, [group]: !isExpanded }));
+    const { heads, more } = groups.find((item) => item.group === group);
+    if (isExpanded && more.some(({ key }) => sort.key === `${group}.${key}`)) setSort({ key: `${group}.${heads[0].key}`, direction: "asc" });
   };
-  const memoryColumns = (level) => groups.flatMap(({ group, format, source, head, more }) => [
-    { ...head, group, format, source },
-    ...(expanded[level]?.[group] ? more.map((column) => ({ ...column, format, source })) : []),
-  ]);
-  // With unified and dedicated-memory machines in one table, a unified value says what it covers.
-  const cellText = (group, format, key, metrics) => {
-    const text = format(metrics?.[key]);
-    return group === "memory" && layout.mixed && metrics?.memory_type === "Unified" && metrics?.[key] != null ? `${text} (RAM+GPU)` : text;
-  };
-  const indicator = (key) => sort.key === key ? (sort.direction === "asc" ? "▲" : "▼") : "";
-  const metricValue = (row, key) => {
-    if (key === "model") return row.model;
-    if (key === "provider") return row.provider;
-    const [level, metric] = key.split(":");
-    return row.values[level]?.metrics?.[metric] ?? null;
-  };
-  const rows = [...unsortedRows].sort((a, b) => {
-    const left = metricValue(a, sort.key);
-    const right = metricValue(b, sort.key);
-    if (left === right) return a.model.localeCompare(b.model) || a.provider.localeCompare(b.provider);
-    if (left === null || left === undefined) return 1;
-    if (right === null || right === undefined) return -1;
-    const comparison = typeof left === "number" && typeof right === "number"
-      ? left - right
-      : String(left).localeCompare(String(right), undefined, { numeric: true, sensitivity: "base" });
-    return sort.direction === "asc" ? comparison : -comparison;
+  const memoryColumns = groups.flatMap((memoryGroup) => {
+    const withId = (column) => ({ ...column, id: `${memoryGroup.group}.${column.key}`, memoryGroup });
+    const heads = memoryGroup.heads.filter(({ key }) => hasMemoryValue(memoryGroup, key)).map(withId);
+    const more = expanded[memoryGroup.group] ? memoryGroup.more.filter(({ key }) => hasMemoryValue(memoryGroup, key)).map(withId) : [];
+    // The "+" sits on the last always-visible column and only exists when there is more to show.
+    const hasMore = memoryGroup.more.some(({ key }) => hasMemoryValue(memoryGroup, key));
+    return [...heads.map((column, index) => ({ ...column, expander: hasMore && index === heads.length - 1 })), ...more];
   });
+  const indicator = (key) => sort.key === key ? (sort.direction === "asc" ? "▲" : "▼") : "";
+  const sortableHeader = (key, label, className = "") => <th key={key} className={`sortable-header ${className}`} onClick={() => toggleSort(key)}>{label} {indicator(key)}</th>;
 
   if (error) return <div className="panel error-text">Failed to load load_testing results: {error}</div>;
   if (!data) return <div className="panel">Loading load_testing results...</div>;
-  if (!rows.length) return <div><h1>Load testing</h1><p className="subtitle">Concurrent streaming performance by model and provider.</p><MetricHelp /><div className="panel">No load_testing tests yet. Add a <code>load_testing</code> section to an experiment YAML and run it.</div></div>;
+  if (!configs.length) return <div><h1>Load testing</h1><p className="subtitle">Concurrent streaming performance by model and provider.</p><MetricHelp /><div className="panel">No load_testing tests yet. Add a <code>load_testing</code> section to an experiment YAML and run it.</div></div>;
 
-  // Keep model groups together when rows are sorted by a provider metric.
-  const groupedRows = [...new Set(rows.map((row) => row.model))].flatMap((model) => rows.filter((row) => row.model === model));
+  const modelCounts = configs.reduce((counts, config) => ({ ...counts, [config.model]: (counts[config.model] || 0) + config.rows.length }), {});
   let previousModel = null;
-  const modelCounts = groupedRows.reduce((counts, row) => ({ ...counts, [row.model]: (counts[row.model] || 0) + 1 }), {});
   return (
     <div>
-      <h1>Load testing</h1>
-      <p className="subtitle">Streaming performance under concurrent load. TTFT is time to first token; output throughput may be estimated when the provider does not report token usage.</p>
-      <MetricHelp />
-      <div className="panel" style={{ overflowX: "auto" }}>
+      <div className="page-header">
+        <h1>Load testing</h1>
+        <button type="button" className="secondary" onClick={() => exportLoadTestingXlsx(configs, groups)}>Export to Excel</button>
+      </div>
+      <p className="subtitle">Streaming performance under concurrent load, one row per concurrent-users level. TTFT is time to first token; output throughput may be estimated when the provider does not report token usage.</p>
+      <MetricHelp visible={visibleHelp} />
+      <div className="panel table-scroll" ref={tableRef} style={tableMaxHeight ? { maxHeight: tableMaxHeight } : undefined}>
         <table className="load_testing-table">
           <thead>
-            <tr><th rowSpan="2" className="sortable-header" onClick={() => toggleSort("model")}>Model {indicator("model")}</th><th rowSpan="2">Provider</th><th rowSpan="2">Metadata</th>{concurrentUsers.map((level) => <th key={level} colSpan={6 + memoryColumns(level).length} className="group-header">{level} concurrent users</th>)}</tr>
-            <tr>{concurrentUsers.flatMap((level) => [<th key={`${level}-ttft-reasoning`} className="sortable-header metric-group-start" onClick={() => toggleSort(`${level}:ttft_reasoning_p50_seconds`)}>TTFT (reasoning) p50 {indicator(`${level}:ttft_reasoning_p50_seconds`)}</th>, <th key={`${level}-ttft`} className="sortable-header" onClick={() => toggleSort(`${level}:ttft_p50_seconds`)}>TTFT (perceived) p50 {indicator(`${level}:ttft_p50_seconds`)}</th>, <th key={`${level}-latency`} className="sortable-header" onClick={() => toggleSort(`${level}:latency_p95_seconds`)}>Latency p95 {indicator(`${level}:latency_p95_seconds`)}</th>, <th key={`${level}-perceived`} className="sortable-header" onClick={() => toggleSort(`${level}:perceived_tokens_per_second_mean`)}>Perceived tok/s {indicator(`${level}:perceived_tokens_per_second_mean`)}</th>, <th key={`${level}-rate`} className="sortable-header" onClick={() => toggleSort(`${level}:output_tokens_per_second`)}>Total output tok/s {indicator(`${level}:output_tokens_per_second`)}</th>, ...memoryColumns(level).map(({ key, label, group }) => <th key={`${level}-${key}`} className="sortable-header" onClick={() => toggleSort(`${level}:${key}`)}><span className="memory-header"><span className="memory-label">{label.split(" ").map((word, index, words) => <span key={word}>{word}{index === words.length - 1 && <> {indicator(`${level}:${key}`)}</>}</span>)}</span>{group && <button type="button" className="metric-expander" aria-expanded={!!expanded[level]?.[group]} aria-label={`${expanded[level]?.[group] ? "Hide" : "Show"} ${groups.find((item) => item.group === group).name} details for ${level} concurrent users`} title={`${expanded[level]?.[group] ? "Hide" : "Show"} details`} onClick={(event) => { event.stopPropagation(); toggleMemory(level, group); }}>{expanded[level]?.[group] ? "−" : "+"}</button>}</span></th>), <th key={`${level}-errors`} className="sortable-header" onClick={() => toggleSort(`${level}:error_rate`)}>Errors {indicator(`${level}:error_rate`)}</th>])}</tr>
+            <tr>
+              {sortableHeader("model", "Model")}
+              <th onClick={() => toggleSort("provider")} className="sortable-header">Provider {indicator("provider")}</th>
+              <th>Metadata</th>
+              {sortableHeader("concurrent_users", "Concurrent users", "metric-group-start")}
+              {leadingColumns.map(({ key, label }) => sortableHeader(key, label))}
+              {memoryColumns.map(({ id, label, memoryGroup, expander }) => <th key={id} className="sortable-header" onClick={() => toggleSort(id)}><span className="memory-header"><span className="memory-label">{label.split(" ").map((word, index, words) => <span key={word}>{word}{index === words.length - 1 && <> {indicator(id)}</>}</span>)}</span>{expander && <button type="button" className="metric-expander" aria-expanded={!!expanded[memoryGroup.group]} aria-label={`${expanded[memoryGroup.group] ? "Hide" : "Show"} ${memoryGroup.name} details`} title={`${expanded[memoryGroup.group] ? "Hide" : "Show"} peak and p95`} onClick={(event) => { event.stopPropagation(); toggleMemory(memoryGroup.group); }}>{expanded[memoryGroup.group] ? "−" : "+"}</button>}</span></th>)}
+              {showErrors && sortableHeader(ERRORS_COLUMN.key, ERRORS_COLUMN.label)}
+            </tr>
           </thead>
           <tbody>
-            {groupedRows.map((row) => {
-              const showModel = row.model !== previousModel;
-              previousModel = row.model;
-              const incompatibleLevels = Object.entries(row.values).filter(([, result]) => result.status === "Incompatible");
-              return <tr key={`${row.model}-${row.provider}-${row.mode}-${JSON.stringify(row.metadata)}`}>
-                {showModel && <td rowSpan={modelCounts[row.model]}><a href={`/model/${encodeURIComponent(row.model)}?from=load_testing`}>{row.model}</a></td>}
-                <td>{row.provider}</td><td title={formatMetadata(row.metadata)} style={{ textAlign: "left" }}><Metadata value={{ ...(row.metadata.common || {}), ...(row.metadata.extra_conf || {}), ...(row.metadata.resources || {}), mode: row.mode, input: shorten(Object.values(row.values)[0]?.input_filename || Object.values(row.values)[0]?.input || "") }} />{incompatibleLevels.length > 0 && <div className="incompatible-status" title={incompatibleLevels.map(([level, result]) => `${level}: ${result.metadata?.common?.vision_compatibility || result.metrics?.errors?.join(", ") || "Incompatible"}`).join("\n")}><strong>Incompatible Test Conf</strong></div>}</td>
-                {concurrentUsers.flatMap((level) => {
-                  const result = row.values[level];
-                  const metrics = result?.metrics;
-                  return [
-                    <td key={`${level}-ttft-reasoning`} className="metric-group-start">{result?.status === "Incompatible" ? "—" : formatSeconds(metrics?.ttft_reasoning_p50_seconds)}</td>,
-                    <td key={`${level}-ttft`}>{result?.status === "Incompatible" ? "—" : formatSeconds(metrics?.ttft_p50_seconds)}</td>,
-                    <td key={`${level}-latency`}>{result?.status === "Incompatible" ? "—" : formatSeconds(metrics?.latency_p95_seconds)}</td>,
-                    <td key={`${level}-perceived`}>{result?.status === "Incompatible" ? "—" : <>{formatRate(metrics?.perceived_tokens_per_second_mean)}{metrics?.tokens_estimated ? "*" : ""}</>}</td>,
-                    <td key={`${level}-rate`}>{result?.status === "Incompatible" ? "—" : <>{formatRate(metrics?.output_tokens_per_second)}{metrics?.tokens_estimated ? "*" : ""}</>}</td>,
-                    ...memoryColumns(level).map(({ key, group, format, source }) => <td key={`${level}-${key}`} title={metrics?.[source] || ""}>{result?.status === "Incompatible" ? "—" : result ? cellText(group, format, key, metrics) : "-"}</td>),
-                    <td key={`${level}-errors`}>{result?.status === "Incompatible" ? "—" : metrics ? `${metrics.failed_requests}/${metrics.requests}` : "-"}</td>,
-                  ];
-                })}
-              </tr>;
+            {configs.flatMap((config) => {
+              const incompatible = config.rows.filter((result) => result.status === "Incompatible");
+              const first = config.rows[0];
+              return config.rows.map((result, index) => {
+                const startsModel = index === 0 && config.model !== previousModel;
+                if (index === 0) previousModel = config.model;
+                const metrics = result.metrics;
+                const skipped = result.status === "Incompatible";
+                const className = [startsModel ? "model-start" : "", index === 0 ? "config-start" : ""].join(" ");
+                return <tr key={`${config.key}-${result.concurrent_users}`} className={className} style={rowHeights[config.key] ? { height: rowHeights[config.key] } : undefined}>
+                  {startsModel && <td rowSpan={modelCounts[config.model]}><a href={`/model/${encodeURIComponent(config.model)}?from=load_testing`}>{config.model}</a></td>}
+                  {index === 0 && <td rowSpan={config.rows.length}>{config.provider}</td>}
+                  {index === 0 && <td rowSpan={config.rows.length} title={formatMetadata(config.metadata)} style={{ textAlign: "left" }}><div ref={(node) => { metadataRefs.current[config.key] = node; }}><Metadata value={{ ...(config.metadata.common || {}), ...(config.metadata.extra_conf || {}), ...(config.metadata.resources || {}), mode: config.mode, input: shorten(first?.input_filename || first?.input || "") }} />{incompatible.length > 0 && <div className="incompatible-status" title={incompatible.map((item) => `${item.concurrent_users}: ${item.metadata?.common?.vision_compatibility || item.metrics?.errors?.join(", ") || "Incompatible"}`).join("\n")}><strong>Incompatible Test Conf</strong></div>}</div></td>}
+                  <td className="metric-group-start">{result.concurrent_users}</td>
+                  {leadingColumns.map(({ key, cell }) => <td key={key}>{skipped ? "—" : cell(metrics)}</td>)}
+                  {memoryColumns.map(({ id, key, memoryGroup }) => <td key={id} className="memory-cell" title={metrics?.[memoryGroup.source] || ""}>{skipped ? "—" : memoryGroup.applies(metrics) ? memoryGroup.format(metrics[key]) : "-"}</td>)}
+                  {showErrors && <td>{skipped ? "—" : ERRORS_COLUMN.cell(metrics)}</td>}
+                </tr>;
+              });
             })}
           </tbody>
         </table>

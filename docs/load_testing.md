@@ -286,18 +286,26 @@ used, so the groups of users can be compared, not just the totals.
   holds NVIDIA memory; never for Docker on a Mac, because the Linux VM that
   runs Docker there cannot reach the Metal GPU. Otherwise it is empty (`N/A`).
 
-They appear as the *CPU avg* and *GPU load avg* columns of each concurrency
-level of the dashboard table, with `+` expanders for peak and p95.
+The dashboard does not display CPU and GPU load; they are only recorded in the results.
 
 ## The dashboard table
 
-Per concurrency level the table shows *TTFT (reasoning)* p50, *TTFT (perceived)* p50, *Latency p95*,
-*Perceived tok/s*, *Total output tok/s*, *RAM avg* (headed *RAM GPU avg* on unified memory; `+` adds
-peak, p95 and delta), *VRAM avg* (only if some result has dedicated-GPU memory), *CPU avg* and
-*GPU load avg* (`+` adds peak and p95) and *Errors* (failed/total). A trailing `*` on a throughput
+The table has one row per concurrency level, grouped by model, then by provider run (same model, provider,
+mode and metadata); a thicker line separates provider runs and a double line separates models. Columns:
+*Concurrent users*, *TTFT (reasoning)* p50, *TTFT (perceived)* p50, *Latency p95*, *Perceived tok/s*,
+*Total output tok/s*, memory and *Errors* (failed/total). Memory shows the average; the `+` of each group
+adds the peak and p95. A unified-memory machine (any Mac, an NVIDIA Spark) gets one *RAM GPU* group; a
+machine with a dedicated GPU gets *RAM* and *VRAM*, and each row fills only the groups of its own machine.
+*TTFT (reasoning)* is left empty when it equals the perceived TTFT (no reasoning). A column whose values
+are all empty is not shown, and neither is its entry in the metric help. A trailing `*` on a throughput
 means the token count was estimated. The Metadata column also lists the host's `ram_gb`, `cpu`,
 `cpu_count` and `gpu` (the machine's totals, not the server's); rows that differ in any metadata value
-are separate rows.
+are separate groups.
+
+*Export to Excel* downloads `load_testing_results.xlsx` with the same grouping (merged model, provider and
+metadata cells; a double line between models, a thick one between providers), one row per concurrency
+level, numeric values with the unit in the header (ms, tok/s, GB), and the memory groups always expanded
+(average, peak and p95).
 
 ## How requests are made
 
